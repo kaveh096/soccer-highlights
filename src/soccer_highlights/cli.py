@@ -118,6 +118,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -130,6 +131,7 @@ from soccer_highlights import (
     render,
     review_overlay,
     telegram,
+    ticker as ticker_art,
     vision,
     vision_eval,
     vision_gemini,
@@ -340,6 +342,7 @@ def cmd_export_picks(
     crf_override: int | None,
     burn_in_time: bool = True,
     use_sheet_crop: bool = True,
+    ticker: bool = True,
 ) -> None:
     """Re-encode a user-specified subset of a review_sheet.csv's rows from the
     full-res source at export.* settings -- for exporting just the final
@@ -367,7 +370,11 @@ def cmd_export_picks(
     trim exports exactly [A, B] (never stretched to the score tap); `extend` adds
     source seconds after the live window, so the interval below (and the clock
     epoch / score rebase) already include them; a stitch is appended like the
-    slow-mo replay, cut with its own crop."""
+    slow-mo replay, cut with its own crop.
+
+    Each clip carries the broadcast ticker with its row's `gemini_caption`
+    (2026-11-29) unless `ticker` is off; a sheet without that column is
+    exported unbranded."""
     from soccer_highlights import picks as picks_mod
 
     with open(review_sheet_path, encoding="utf-8-sig") as f:
@@ -403,8 +410,18 @@ def cmd_export_picks(
         export_cfg.crf = crf_override
     if not burn_in_time:
         export_cfg.burn_in_time = False
+    if not ticker:
+        export_cfg.ticker.enabled = False
     out_dir = Path(out_dir_override) if out_dir_override else Path(export_cfg.dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    captions = [pick.row.get("gemini_caption") if export_cfg.ticker.enabled else None for pick, _, _ in plans]
+    branded = [caption for caption in captions if caption is not None]
+    if branded:
+        try:
+            ticker_art.prepare(export_cfg, branded)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise SystemExit(f"Ticker artwork failed, nothing rendered (--no-ticker exports without it): {exc}")
 
     with tempfile.TemporaryDirectory(prefix="soccer_hl_export_picks_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -427,7 +444,10 @@ def cmd_export_picks(
                 f"Exporting {i + 1}/{len(plans)}: {clip_path.name} "
                 f"({interval.end_seconds - interval.start_seconds:.1f}s, {pick.describe()})"
             )
-            render.render_export_clip(slices, clip_path, tmp_dir, export_cfg, live_score, crop, replay, score)
+            branding = {} if captions[i] is None else {"caption": captions[i]}
+            render.render_export_clip(
+                slices, clip_path, tmp_dir, export_cfg, live_score, crop, replay, score, **branding
+            )
 
     print(f"\nExported {len(plans)} clip(s) to {out_dir}")
 
@@ -1527,6 +1547,11 @@ def main() -> None:
         action="store_true",
         help="Disable the burned-in wall-clock time-of-day overlay (on by default via export.burn_in_time)",
     )
+    export_picks_parser.add_argument(
+        "--no-ticker",
+        action="store_true",
+        help="Export without the broadcast caption bar and logos (on by default via export.ticker.enabled)",
+    )
     telegram_post_parser = subparsers.add_parser(
         "telegram-post",
         help="Post a user-specified subset of already-exported clips (by clip_file) to a Telegram group via sendVideo. "
@@ -1792,6 +1817,7 @@ def main() -> None:
             args.crf,
             burn_in_time=not args.no_burn_in_time,
             use_sheet_crop=not args.no_crop,
+            ticker=not args.no_ticker,
         )
     elif args.command == "telegram-post":
         cmd_telegram_post(

@@ -12,9 +12,11 @@ from functools import lru_cache
 from pathlib import Path
 
 from soccer_highlights import scoreboard
+from soccer_highlights import ticker as ticker_art
 from soccer_highlights.clipping import concat_clips
 from soccer_highlights.config import CropConfig, ExportConfig, ReviewConfig
 from soccer_highlights.discovery import Chunk, slice_start_epoch
+from soccer_highlights.filters import escape_filter_value as _escape_filter_value
 from soccer_highlights.picks import ResolvedPick, SlowMo, rect_for_region
 from soccer_highlights.timeline import ChunkSlice, Interval, map_interval_to_chunks
 
@@ -53,20 +55,6 @@ def _slomo_pts_filter(speed: float) -> str:
     real frames -- true 4x slow-mo, no frame blending or minterpolate.
     `-STARTPTS` pins the first frame to t=0 whatever the seek left behind."""
     return f"setpts=(PTS-STARTPTS)/{speed:g}"
-
-
-def _escape_filter_value(value: str) -> str:
-    """Quote a value (a font path, here) for use inside an ffmpeg filter-option
-    string, where ':' separates options.
-
-    Both halves are required on ffmpeg 8.1.2 (all three alternatives were tried
-    against the installed build on 2026-08-31): single-quoting alone leaves the
-    drive-letter colon acting as an option separator (`No option name near
-    '/Windows/Fonts/arial.ttf...'`), and backslash-escaping alone fails the same
-    way. Only quoted AND escaped parses. Backslashes are normalised to forward
-    slashes first -- Windows accepts them, and a literal '\\' is itself the
-    filtergraph escape character."""
-    return "'" + value.replace("\\", "/").replace(":", "\\:") + "'"
 
 
 def _check_time_format(cfg: ExportConfig, fmt: str | None = None, name: str = "burn_in_time_format") -> None:
@@ -316,6 +304,101 @@ def is_playable(path: Path) -> bool:
     return result.returncode == 0 and result.stdout.strip() not in ("", "N/A")
 
 
+@dataclass(frozen=True)
+class TickerPiece:
+    """What the broadcast ticker shows on one encoded piece (see
+    soccer_highlights.ticker). `output_offset` is how many OUTPUT seconds of
+    the clip come before this piece, which keeps the caption scrolling smoothly
+    across chunk boundaries, segments and replays."""
+
+    caption: str  # the sheet row's gemini_caption; blank = corner logo only
+    output_offset: float = 0.0
+
+
+def _branded_graph(
+    cfg: ExportConfig,
+    source_path: Path,
+    start: float,
+    duration: float,
+    pre_chain: str,
+    post_chain: str,
+    epoch_base: float | None,
+    score: ScoreOverlay | None,
+    piece_start: float,
+    silent_audio: list[str],
+    slomo_speed: float | None,
+    show_speed: bool,
+    piece: TickerPiece,
+) -> tuple[list[str], str, int | None]:
+    """(input args, filter graph ending in [vout], silent track's input number)
+    for a piece carrying the ticker.
+
+    Order matters: the scoreboard, clock, plates and corner logo are drawn on
+    FOOTAGE time (before a replay's setpts), so the goal plate switches on the
+    same frame as the score; the caption is drawn on OUTPUT time (after it), so
+    it scrolls at one speed through slow motion. `score` is None when no
+    scoreboard is drawn -- then no goal plate may give a goal away either."""
+    inputs = ["-ss", f"{start:.3f}", "-i", str(source_path)]
+    n_inputs = 1
+    steps: list[str] = []
+    label = "0:v"
+
+    def add_input(args: list[str]) -> int:
+        nonlocal n_inputs
+        inputs.extend(args)
+        n_inputs += 1
+        return n_inputs - 1
+
+    def image(path: Path, *options: str) -> int:
+        # -loop 1 on every PNG: see the chrome input's story in _encode_piece.
+        return add_input(["-loop", "1", *options, "-i", str(path)])
+
+    def step(filters: str, *overlays: int) -> None:
+        nonlocal label
+        sources = f"[{label}]" + "".join(f"[{i}:v]" for i in overlays)
+        label = f"s{len(steps)}"
+        steps.append(f"{sources}{filters}[{label}]")
+
+    step(pre_chain)
+    if score is not None:
+        chrome_path, board = scoreboard.chrome_png(cfg, cfg.max_width)
+        step(f"overlay=x={board.inset}:y={board.inset}", image(chrome_path))
+        stages = list(_score_filters(cfg, score, piece_start, duration, board))
+        if epoch_base is not None and cfg.burn_in_time:
+            stages.append(_drawtext_clock_stage(cfg, epoch_base, board))
+        step(",".join(stages))
+    elif epoch_base is not None and cfg.burn_in_time:
+        step(_drawtext_filter(cfg, epoch_base))
+    silent_index = add_input(silent_audio) if silent_audio else None
+
+    lay = ticker_art.compute_layout(cfg, cfg.max_width)
+    strip = ticker_art.caption_png(cfg, cfg.max_width, piece.caption)
+    if strip is not None:
+        for window in ticker_art.plate_windows(score, piece_start, duration):
+            overlay = f"overlay=x={lay.margin}:y=H-h-{lay.margin}"
+            if window.enable is not None:
+                overlay += f":enable={_escape_filter_value(window.enable)}"
+            step(overlay, image(ticker_art.plate_png(cfg, cfg.max_width, window.team)))
+    step(f"overlay=x=W-w-{lay.bug_inset}:y={lay.bug_inset}", image(ticker_art.bug_png(cfg, cfg.max_width)))
+    if post_chain:
+        step(post_chain.lstrip(","))
+
+    if slomo_speed is not None and cfg.replay_badge and score is not None:
+        badge_png, dot_png, badge = scoreboard.replay_badge_pngs(cfg, cfg.max_width, slomo_speed, show_speed)
+        blink = f"lt(mod(t*{cfg.replay_badge_flash_hz:g},1),0.6)"
+        step(f"overlay=x={badge.x}:y={badge.y}", image(badge_png))
+        step(f"overlay=x={badge.x}:y={badge.y}:enable='{blink}'", image(dot_png))
+
+    if strip is None:
+        steps[-1] = steps[-1].removesuffix(f"[{label}]") + "[vout]"
+    else:
+        x = ticker_art.scroll_x_expr(strip.text_width, lay.window_width, lay.speed, lay.gap, piece.output_offset)
+        caption = image(strip.path, "-framerate", f"{cfg.fps}")
+        steps.append(f"[{caption}:v]crop=w={lay.window_width}:h=ih:x='{x}':y=0[caption]")
+        steps.append(f"[{label}][caption]overlay=x={lay.window_x}:y=H-{lay.caption_y_from_bottom}[vout]")
+    return inputs, ";".join(steps), silent_index
+
+
 def _encode_piece(
     source_path: Path,
     start: float,
@@ -328,6 +411,7 @@ def _encode_piece(
     crop: Rect | None = None,
     slomo_speed: float | None = None,
     show_speed: bool = True,
+    ticker: TickerPiece | None = None,
 ) -> None:
     """Encode one piece. `epoch_base` (Unix epoch of the piece's first frame)
     burns a wall-clock overlay on, and `score` burns a running goal counter
@@ -397,7 +481,11 @@ def _encode_piece(
     A `stitch` replay (2026-11-20) goes through the same replay branch with its
     own crop and `slomo_speed` (1.0 = normal speed); `show_speed=False` drops the
     speed from its REPLAY badge when it is 1x. At exactly 1x it keeps the source
-    audio (the silent track applies only to a slowed replay, 2026-11-21)."""
+    audio (the silent track applies only to a slowed replay, 2026-11-21).
+
+    `ticker` (2026-11-29) adds the broadcast caption bar and corner logo, export
+    only; None, or `export.ticker.enabled: false`, leaves the command exactly
+    as it was before the ticker existed."""
     audio_args = ["-ac", "1"] if cfg.mono_audio else []
     replay = slomo_speed is not None
     head = ",".join(([_crop_filter(crop)] if crop is not None else []) + [_scale_filter(cfg.max_width)])
@@ -423,6 +511,28 @@ def _encode_piece(
         "-c:a", "aac", "-strict", "-2", "-b:a", f"{cfg.audio_bitrate_kbps}k", *audio_args,
     ]
     use_board = score is not None and isinstance(cfg, ExportConfig) and cfg.burn_in_score
+
+    if ticker is not None and isinstance(cfg, ExportConfig) and cfg.ticker.enabled:
+        inputs, filter_complex, silent_index = _branded_graph(
+            cfg, source_path, start, duration, pre_chain, post_chain, epoch_base,
+            score if use_board else None, piece_start, silent_audio, slomo_speed, show_speed, ticker,
+        )
+        if muted:
+            audio_maps = [] if silent_index is None else ["-map", f"{silent_index}:a"]
+        else:
+            audio_maps = ["-map", "0:a?"]
+        _run_ffmpeg(
+            [
+                *inputs,
+                "-filter_complex", filter_complex,
+                "-map", "[vout]", *audio_maps,
+                "-t", f"{out_duration:.3f}",
+                *encode_args,
+                str(out_path),
+            ],
+            timeout=encode_timeout_seconds(out_duration),
+        )
+        return
 
     if use_board:
         chrome_path, layout = scoreboard.chrome_png(cfg, cfg.max_width)
@@ -632,11 +742,18 @@ def replay_pieces(replay: Replay) -> list[ReplayPiece]:
 
 
 def encode_replay_piece(
-    piece: ReplayPiece, out_path: Path, cfg: ExportConfig, score: ScoreOverlay | None = None, crop: Rect | None = None
+    piece: ReplayPiece,
+    out_path: Path,
+    cfg: ExportConfig,
+    score: ScoreOverlay | None = None,
+    crop: Rect | None = None,
+    ticker: TickerPiece | None = None,
 ) -> None:
     """Encode one replay piece. `crop` is the LIVE part's crop; a stitch piece
     brings its own and ignores it."""
-    extra = {} if piece.show_speed else {"show_speed": False}
+    extra: dict[str, object] = {} if piece.show_speed else {"show_speed": False}
+    if ticker is not None:
+        extra["ticker"] = ticker
     _encode_piece(
         piece.source_path, piece.start, piece.duration, out_path, cfg,
         piece.epoch_base, score, piece.clip_offset, piece.crop if piece.own_crop else crop, piece.speed,
@@ -653,6 +770,7 @@ def render_export_clip(
     crop: Rect | None = None,
     replay: Replay | None = None,
     replay_score: ScoreOverlay | None = None,
+    caption: str | None = None,
 ) -> None:
     """Render a (possibly chunk-boundary-spanning) interval as one
     full-resolution, re-encoded delivery clip, always sourced from the
@@ -678,7 +796,14 @@ def render_export_clip(
     `replay_score` (2026-10-19): for a trimmed pick `score` is rebased onto the
     trimmed window, but the replay is timed on the ORIGINAL clip timeline
     (replay_pieces' clip_offset), so it needs the un-rebased overlay to show the
-    score as of that moment. Defaults to `score`."""
+    score as of that moment. Defaults to `score`.
+
+    `caption` (2026-11-29) brands the clip: None = no ticker at all, "" = the
+    corner logo only, text = the scrolling caption bar as well."""
+
+    def branding(output_offset: float) -> dict[str, TickerPiece]:
+        return {} if caption is None else {"ticker": TickerPiece(caption, output_offset)}
+
     if len(slices) == 1 and replay is None:
         cs = slices[0]
         epoch_base = slice_start_epoch(cs.chunk, cs.local_start_seconds)
@@ -691,6 +816,7 @@ def render_export_clip(
             epoch_base,
             score,
             crop=crop,
+            **branding(0.0),
         )
         return
 
@@ -710,14 +836,20 @@ def render_export_clip(
             score,
             piece_start,
             crop,
+            **branding(piece_start),
         )
         piece_start += duration
         part_paths.append(part_path)
 
     if replay is not None:
+        output_offset = piece_start  # the replay starts where the live part ends
         for i, piece in enumerate(replay_pieces(replay)):
             part_path = tmp_dir / f"{out_path.stem}_replay{i}.mp4"
-            encode_replay_piece(piece, part_path, cfg, replay_score if replay_score is not None else score, crop)
+            encode_replay_piece(
+                piece, part_path, cfg, replay_score if replay_score is not None else score, crop,
+                **branding(output_offset),
+            )
+            output_offset += piece.output_seconds
             part_paths.append(part_path)
 
     concat_clips(part_paths, out_path, force_reencode=False)

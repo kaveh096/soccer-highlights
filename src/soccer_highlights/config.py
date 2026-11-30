@@ -134,6 +134,28 @@ class ReviewConfig:
 
 
 @dataclass
+class TickerConfig:
+    """The broadcast look on share clips (2026-11-29, see
+    docs/superpowers/specs/2026-11-29-caption-ticker-design.md): a bottom bar
+    scrolling the row's Farsi caption left to right, a channel logo block, a
+    headline tag that turns into a goal tag when the score changes, and a
+    corner logo. `enabled: false` (or `--no-ticker`) removes all of it."""
+
+    enabled: bool = True
+    # Both in pixels at a 2560px-wide frame; scaled with the output width.
+    speed_px_per_second: float = 325.0
+    repeat_gap_px: int = 150
+    wordmark_top: str = "فوتبال"
+    wordmark_main: str = "یکشنبه"
+    headline: str = "گزارش هوشمند"
+    goal_white: str = "گل برای تیم سفید!"
+    goal_black: str = "گل برای تیم مشکی!"
+    # Vazirmatn (SIL OFL), vendored; relative paths are repo-relative.
+    font_caption: str = "assets/fonts/Vazirmatn-SemiBold.ttf"
+    font_bold: str = "assets/fonts/Vazirmatn-Bold.ttf"
+
+
+@dataclass
 class ExportConfig:
     # Re-encoded (not stream-copied) delivery clips for sharing -- source
     # footage here is 4K HEVC Main10, which struggles to play on modest
@@ -237,6 +259,7 @@ class ExportConfig:
     # `replay_badge_flash_hz` in OUTPUT time (what the viewer sees), 60% duty.
     replay_badge: bool = True
     replay_badge_flash_hz: float = 1.25
+    ticker: TickerConfig = field(default_factory=TickerConfig)
 
 
 @dataclass

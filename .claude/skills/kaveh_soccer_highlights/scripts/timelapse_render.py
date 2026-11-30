@@ -63,7 +63,7 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 
-from soccer_highlights import marks, render, scoreboard  # noqa: E402
+from soccer_highlights import marks, render, scoreboard, ticker  # noqa: E402
 from soccer_highlights.config import load_config  # noqa: E402
 from soccer_highlights.discovery import discover_chunks, slice_start_epoch  # noqa: E402
 
@@ -148,6 +148,28 @@ def render_chunk_piece(
     )
 
 
+def final_mux_args(
+    master: Path, audio: Path, final: Path, crf: int, logo: Path | None, inset: int
+) -> list[str]:
+    """ffmpeg arguments for the size-fitting mux. `logo` (the ticker's corner
+    logo, 2026-11-29) is composited here, on the already-short master: this pass
+    re-encodes anyway, so it costs no extra generation and the slow per-chunk
+    pass is untouched."""
+    overlay: list[str] = []
+    video_map = "0:v"
+    if logo is not None:
+        graph = f"[0:v][2:v]overlay=x=W-w-{inset}:y={inset}:shortest=1[vout]"
+        overlay = ["-loop", "1", "-i", str(logo), "-filter_complex", graph]
+        video_map = "[vout]"
+    return [
+        "-i", str(master), "-i", str(audio), *overlay,
+        "-map", video_map, "-map", "1:a",
+        "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
+        "-c:a", "copy", "-shortest",
+        str(final),
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source-dir", required=True)
@@ -157,11 +179,17 @@ def main() -> None:
     parser.add_argument("--out-duration-seconds", type=float, default=40.0)
     parser.add_argument("--audio-start-seconds", type=float, default=None, help="Global game-second to start the real-speed audio snippet from (default: auto, 40s window around a near-cam goal)")
     parser.add_argument("--final-crf", type=int, default=23, help="CRF for the final size-fitting mux pass (re-run cheaply to retune)")
+    parser.add_argument("--no-ticker", action="store_true", help="No channel logo in the top-right corner")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = load_config()
+    logo, logo_inset = None, 0
+    if cfg.export.ticker.enabled and not args.no_ticker:
+        # Built up front: a missing font should fail now, not after the long pass.
+        logo = ticker.bug_png(cfg.export, FRAME_WIDTH)
+        logo_inset = ticker.compute_layout(cfg.export, FRAME_WIDTH).bug_inset
     chunks = discover_chunks(args.source_dir)
     total_duration = sum(c.duration_seconds for c in chunks)
     speed_factor = total_duration / args.out_duration_seconds
@@ -220,15 +248,7 @@ def main() -> None:
 
     final_path = out_dir / "timelapse_final.mp4"
     print(f"Muxing final clip at CRF {args.final_crf}...")
-    _run_ffmpeg(
-        [
-            "-i", str(master_path), "-i", str(audio_path),
-            "-map", "0:v", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "medium", "-crf", str(args.final_crf),
-            "-c:a", "copy", "-shortest",
-            str(final_path),
-        ]
-    )
+    _run_ffmpeg(final_mux_args(master_path, audio_path, final_path, args.final_crf, logo, logo_inset))
     if not render.is_playable(final_path):
         raise SystemExit("final mux produced an unplayable file")
     size = final_path.stat().st_size

@@ -78,6 +78,10 @@ a large file to the Drive path is what stalled and killed the first attempts
 (Drive FS warnings in the Windows event log lined up exactly with the deaths).
 Copy the finished clips to the game's flat Share\\ folder afterwards.
 
+The broadcast ticker (caption bar, logos, goal tag; 2026-11-29) is on by
+default, scrolling the row's gemini_caption continuously across segments;
+`--no-ticker` turns it off. Its settings and caption are part of plan.json.
+
 Pick --crf per clip from its duration and measured size, not from a rule of
 thumb -- see ExportConfig's comment on the ~5x motion-dependent size spread
 and the surprisingly steep per-CRF-step factor on static footage. A slow-mo
@@ -100,7 +104,7 @@ _MAX_ATTEMPTS = 3  # per segment, only for hung (timed-out) encodes
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 
-from soccer_highlights import picks, render  # noqa: E402
+from soccer_highlights import picks, render, ticker  # noqa: E402
 from soccer_highlights.config import CropConfig, TrimConfig, load_config  # noqa: E402
 from soccer_highlights.discovery import discover_chunks, slice_start_epoch  # noqa: E402
 from soccer_highlights.timeline import Interval, map_interval_to_chunks  # noqa: E402
@@ -196,6 +200,7 @@ def main() -> None:
     which.add_argument("--pick", help="One pick line, e.g. 'r07 slomo=6.5-9 crop=left' (instead of --clip)")
     parser.add_argument("--picks-file", help="export-picks' picks file; with --clip, the line for that clip supplies crop/slomo")
     parser.add_argument("--no-crop", action="store_true", help="Ignore the sheet's action_region (full frame unless the pick says crop=)")
+    parser.add_argument("--no-ticker", action="store_true", help="No broadcast caption bar or logos")
     parser.add_argument("--crf", type=int, required=True, help="x264 CRF for this clip (pick per clip, see module docstring)")
     parser.add_argument("--out-dir", required=True, help="Local output dir -- do NOT point this at Google Drive")
     parser.add_argument(
@@ -221,6 +226,9 @@ def main() -> None:
         return
 
     cfg.export.crf = args.crf
+    if args.no_ticker:
+        cfg.export.ticker.enabled = False
+    caption = row.get("gemini_caption") if cfg.export.ticker.enabled else None
     chunks = discover_chunks(args.source_dir)
     # `full` is the row's whole interval (the replay is mapped from it); `interval`
     # is what the live segments cover -- the trimmed window for a `trim=N` pick.
@@ -303,7 +311,13 @@ def main() -> None:
             stitch.start_seconds, stitch.end_seconds, stitch.crop, stitch.speed,
             [round(v, 6) for v in rect] if rect is not None else None,
         ]
+    if caption is not None:
+        ticker.prepare(cfg.export, [caption])  # fail before discarding or rendering anything
+        plan["ticker"] = {"caption": caption, "settings": ticker.settings_digest(cfg.export, cfg.export.max_width)}
     _write_plan(seg_dir, plan)
+    # Output seconds already played before each segment: what keeps the caption
+    # scrolling smoothly across segment joins and into the replay.
+    offsets = [sum(s.output_seconds for s in segments[:i]) for i in range(len(segments))]
 
     rendered = 0
     for i, (seg, seg_path) in enumerate(zip(segments, seg_paths)):
@@ -319,14 +333,15 @@ def main() -> None:
         # A hung ffmpeg is killed by render.encode_timeout_seconds and retried
         # here (2026-10-13: one segment hung ~41h unattended; the identical
         # re-render took 131s).
+        branding = {} if caption is None else {"ticker": render.TickerPiece(caption, offsets[i])}
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
                 if isinstance(seg, ReplaySegment):
-                    render.encode_replay_piece(seg.piece, seg_path, cfg.export, full_score, crop)
+                    render.encode_replay_piece(seg.piece, seg_path, cfg.export, full_score, crop, **branding)
                 else:
                     render._encode_piece(
                         seg.source_path, seg.start, seg.duration, seg_path, cfg.export,
-                        seg.epoch_base, score, seg.clip_offset, crop,
+                        seg.epoch_base, score, seg.clip_offset, crop, **branding,
                     )
                 break
             except subprocess.TimeoutExpired:

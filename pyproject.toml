@@ -16,6 +16,9 @@ dependencies = [
     # (soccer_highlights.scoreboard). Previously present only transitively via
     # matplotlib -- declared now that it is imported directly.
     "pillow",
+    # Glyph coverage of the ticker font, so captions never draw empty boxes
+    # (soccer_highlights.brand).
+    "fonttools",
     "anthropic",
     "python-dotenv",
     "tzdata",

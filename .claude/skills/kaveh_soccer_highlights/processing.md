@@ -558,7 +558,8 @@ congestion window (seen 37->23->6->1->0 failures across rounds in practice,
 and separately 27->9->3->0 on Aug-30). If a JSON cache read mid-write looks
 truncated (fewer entries than expected), that's a transient race with the
 writer, not real data loss -- re-check a moment later. A single Gemini
-`429 RESOURCE_EXHAUSTED` (prepayment credits depleted, not congestion) needs
+`402`/`429 RESOURCE_EXHAUSTED` (prepayment credits depleted, not congestion;
+seen twice in one run on 2026-11-29) needs
 Kaveh to add credits at ai.studio/projects before any retry will help --
 don't burn a render pass retrying a billing error. For a lone straggler
 clip after credits are fixed, it's cheaper to call
@@ -1074,6 +1075,36 @@ default (18) **for this invocation only** -- it doesn't touch `config/default.ya
 or persist anywhere; the plain `export` command (every detected candidate, not just
 picks) still uses CRF 18 unless you pass the flag there too.
 
+**Every `export-picks` / `seg_render.py` clip carries the broadcast ticker**
+(2026-11-29; design in
+`docs/superpowers/specs/2026-11-29-caption-ticker-design.md`): a bottom bar
+scrolling the row's `gemini_caption` left to right, the `فوتبال یکشنبه` logo
+block, a `گزارش هوشمند` tag with the Gemini sparkle that turns into a red goal
+tag on the same frame the scoreboard changes, and a corner logo top right.
+`--no-ticker` (both commands) or `export.ticker.enabled: false` removes all of
+it. The timelapse carries only the corner logo (Step 6). Review clips and the
+plain `export` command stay unbranded. This is part of the standard weekly
+flow: nothing to switch on.
+
+- The caption is whatever the sheet holds -- no proofreading gate (Kaveh:
+  Gemini's mistakes can be funny). To change a burned-in caption after an
+  export, edit the cell AND delete that clip's output file: both commands skip
+  a finished output. (For a half-rendered clip, `seg_render.py` notices the
+  new caption and discards its old segments by itself.)
+- A blank caption (clip Gemini never described) exports with the corner logo
+  only. A sheet with no `gemini_caption` column is not branded at all.
+- Scroll position follows the clip's output time: continuous across chunk and
+  segment joins, normal speed through slow-mo replays. 325 px/s at 2560 wide;
+  a very long caption may not finish one pass in a short clip.
+- **Any new Persian string drawn by ffmpeg must be wrapped in U+202B ...
+  U+202C** (`brand.rtl`): drawtext assumes a left-to-right paragraph and puts
+  end punctuation on the wrong end. Shaping lives in `soccer_highlights/brand.py`,
+  layout and timing in `ticker.py`; strings, speed and fonts under
+  `export.ticker`. Fonts are vendored in `assets/fonts/` (Vazirmatn, OFL).
+- Missing fonts or failed shaping stop the export before the first frame.
+- Measured cost (2026-11-29): none -- 0.98x the plain export's CPU seconds on
+  a two-plate segment, and slightly smaller output.
+
 **The wall-clock time of day is burned into every exported clip** (top-left,
 e.g. `Aug 30 07.46.36 AM`), added 2026-08-31. It's on by default; pass
 `--no-burn-in-time` to turn it off for one invocation. Only exports get it --
@@ -1372,6 +1403,11 @@ cd C:/dev/soccer-highlights
 
 **Audio** is one continuous real-speed snippet (not per-goal synced bursts) from a lively stretch of play, picked via `--audio-start-seconds` (a global game-second) -- pick something worth hearing (e.g. the moments around a clean near-cam goal), don't rely on the default heuristic without checking it lands somewhere good.
 
+**Corner logo** (Kaveh, 2026-11-29, standard every game): the final mux puts the
+ticker's channel logo top right, matching the scoreboard's height. It is applied
+in phase 2, so adding or removing it (`--no-ticker`) re-runs only that cheap
+pass over the existing master. No caption bar on the timelapse.
+
 **Filing**: the render goes to a local scratch dir (never straight to Drive); copy `timelapse_final.mp4` into the game's `Share\` folder so the game's posted artifacts live in one place.
 
 **Posting**: not part of `telegram-post`'s sheet-driven flow (it isn't a `review_sheet.csv` row) -- send it as a separate `telegram-post`/`sendVideo`-equivalent call with its own short Farsi caption, after the regular picked clips.
@@ -1385,6 +1421,8 @@ cd C:/dev/soccer-highlights
 | `FileNotFoundError` on ffprobe/ffmpeg | Bash tool's cached `$PATH` predates ffmpeg reinstall | Prepend the WinGet bin dir in the *same* command |
 | Farsi captions show as `?` | Excel silently re-saved the CSV in a non-UTF-8 codepage | Source captions from the untouched original sheet |
 | `UnicodeEncodeError` printing captions | Windows console is cp1252, not UTF-8 | `PYTHONIOENCODING=utf-8` on the command |
+| Gemini `402 ... prepayment credits are depleted` partway through `pre-label` | Prepaid balance ran out; every later describe fails | Kaveh tops up at ai.studio/projects, then retry only the `null` cache entries with a `run_describe_only`-style scratch script and patch the sheet (Step 1) -- no re-render. All taps first |
+| Persian `!` or `.` drawn at the wrong end, or a leading Latin word on the far side | drawtext assumes a left-to-right paragraph; U+200F alone does not fix it | Wrap the whole string in U+202B ... U+202C (`brand.rtl`) |
 | Gemini `503 high demand` | Provider-side congestion, not a bug | Re-run the same command; resumable caching only retries failures |
 | `telegram-post` "chat not found" | Bot never actually received a group message (privacy mode) | Send a `/command` or `@mention` in the group, then re-check `getUpdates` |
 | Background job silently dies, no error | Laptop sleep, or the terminal app closing overnight | Check `Get-CimInstance Win32_OperatingSystem \| select LastBootUpTime`; design for resumability, not a one-shot fix |

@@ -38,7 +38,8 @@ an English description and a Farsi caption) -> Kaveh scans the whole ranked shee
 himself and picks the real favorites (score is for *sorting*, not an automatic
 cutoff) -> the picks get re-encoded at share quality, with a scoreboard burned into
 the video (running score + time of day, or just the time on a game with no watch
-marks) -> posted to a Telegram group with the Farsi caption.
+marks) and the broadcast ticker scrolling the Farsi caption under it -> posted to
+a Telegram group with the same caption.
 
 ## Where the deep history lives (don't duplicate it here)
 
@@ -111,6 +112,13 @@ marks) -> posted to a Telegram group with the Farsi caption.
   deliberately stay clean. Don't add a re-encode step after export to overlay a
   timestamp: that would cost a second full generation loss on this laptop's
   slowest path for something the export encode already does for free.
+- **The broadcast ticker is on by default for exports** (Kaveh, 2026-11-29,
+  chosen from samples: logo "L2 speed", the network-package layout, Vazirmatn
+  SemiBold, 325 px/s left to right, floating small bar, Gemini sparkle in the
+  headline tag), plus the corner logo on every game's timelapse. No caption
+  proofreading step -- he rejected it. Composited in
+  the same share encode, never a second pass. `--no-ticker` opts out
+  (processing.md Step 4).
 - **The weekly flow is "quick share": `verdict`/`notes` stay blank.** Kaveh
   posts highlights soon after the game, picking clips straight off
   `gemini_score` + `gemini_description`. Don't treat an unlabeled
