@@ -26,11 +26,11 @@ Subcommands:
                   above for that). Reads start/end seconds straight from
                   the sheet, no re-detection.
   telegram-post - post a user-specified subset of already-exported clips
-                  (by clip_file) to a Telegram group via sendVideo, using
-                  the clip's Farsi gemini_caption from the review sheet
-                  as the post caption. --dry-run validates without
-                  posting. Tracks sent clips in a state file next to the
-                  clips so a rerun doesn't double-post.
+                  (by clip_file) to a Telegram group via sendVideo, with
+                  no message text (the ticker burns the caption into the
+                  video; --captions attaches gemini_caption). --dry-run
+                  validates without posting. Tracks sent clips in a state
+                  file next to the clips so a rerun doesn't double-post.
   telegram-message - post a one-off plain-text announcement to the same
                   group (no video), via sendMessage. Prefer --text-file
                   over --text for non-ASCII/Farsi text.
@@ -453,12 +453,19 @@ def cmd_export_picks(
 
 
 def cmd_telegram_post(
-    cfg: Config, review_sheet_path: str, clips_dir: str, clip_files: list[str], dry_run: bool, silent: bool = False
+    cfg: Config,
+    review_sheet_path: str,
+    clips_dir: str,
+    clip_files: list[str],
+    dry_run: bool,
+    silent: bool = False,
+    captions: bool = False,
 ) -> None:
     """Post a user-specified subset of already-exported clips (by clip_file,
     same identifiers export-picks uses) to a Telegram group via sendVideo.
-    Caption is the clip's Farsi gemini_caption from the review sheet, if
-    present, else just the clip_file name.
+    No message text by default: the export's ticker already burns the Farsi
+    caption into the video. `captions` attaches the clip's gemini_caption
+    from the review sheet (else the clip_file name), for --no-ticker exports.
 
     Always sent in CHRONOLOGICAL order (by the sheet's start_seconds),
     regardless of the order `clip_files` is given in (2026-09-08, after
@@ -493,7 +500,9 @@ def cmd_telegram_post(
 
     for i, clip_file in enumerate(clip_files):
         video_path = clips_dir_path / clip_file
-        caption = by_clip_file[clip_file].get("gemini_caption", "").strip() or clip_file
+        caption = ""
+        if captions:
+            caption = by_clip_file[clip_file].get("gemini_caption", "").strip() or clip_file
 
         if clip_file in sent_state:
             print(f"Skipping {i + 1}/{len(clip_files)}: {clip_file} (already sent {sent_state[clip_file]['sent_at']})")
@@ -501,7 +510,7 @@ def cmd_telegram_post(
 
         size_mb = video_path.stat().st_size / (1024 * 1024)
         if dry_run:
-            print(f"[DRY RUN] {i + 1}/{len(clip_files)}: {clip_file} ({size_mb:.1f}MB) -- caption: {caption}")
+            print(f"[DRY RUN] {i + 1}/{len(clip_files)}: {clip_file} ({size_mb:.1f}MB) -- caption: {caption or '(none)'}")
             continue
 
         print(f"Sending {i + 1}/{len(clip_files)}: {clip_file} ({size_mb:.1f}MB)...")
@@ -1555,10 +1564,15 @@ def main() -> None:
     telegram_post_parser = subparsers.add_parser(
         "telegram-post",
         help="Post a user-specified subset of already-exported clips (by clip_file) to a Telegram group via sendVideo. "
-        "Caption is the clip's Farsi gemini_caption from the review sheet. Tracks sent clips to avoid double-posting.",
+        "Sends no message text (the caption is burned into the video). Tracks sent clips to avoid double-posting.",
     )
     telegram_post_parser.add_argument(
-        "--review-sheet", required=True, help="Path to the review_sheet.csv containing the picked rows (for captions)"
+        "--review-sheet", required=True, help="Path to the review_sheet.csv containing the picked rows (for game order)"
+    )
+    telegram_post_parser.add_argument(
+        "--captions",
+        action="store_true",
+        help="Attach each clip's Farsi gemini_caption as message text, e.g. for --no-ticker exports",
     )
     telegram_post_parser.add_argument(
         "--clips-dir", required=True, help="Directory containing the already-exported clip files (e.g. export-picks' --out-dir)"
@@ -1821,7 +1835,13 @@ def main() -> None:
         )
     elif args.command == "telegram-post":
         cmd_telegram_post(
-            cfg, args.review_sheet, args.clips_dir, [c.strip() for c in args.clips.split(",")], args.dry_run, args.silent
+            cfg,
+            args.review_sheet,
+            args.clips_dir,
+            [c.strip() for c in args.clips.split(",")],
+            args.dry_run,
+            args.silent,
+            captions=args.captions,
         )
     elif args.command == "telegram-message":
         cmd_telegram_message(cfg, args.text, args.text_file, args.dry_run, args.silent)

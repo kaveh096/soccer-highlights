@@ -917,9 +917,9 @@ thousands separators to the epoch timestamps (Sep-27's `"1,790,529,761,521"`).
 - Don't open the originals in a spreadsheet. If you must, work on a **copy**
   (e.g. `review_sheet_copy.csv`) and import it via *Data -> From Text/CSV* with
   UTF-8 explicitly selected.
-- Always source captions for posting (Step 5) from the original, untouched
-  `review_sheet.csv` (or a `post_sheet.csv` derived from it, Step 4b) --
-  `telegram-post`'s `--review-sheet` only needs `clip_file`/`gemini_caption`.
+- Always source captions for export (Step 4, burned into the video) from the
+  original, untouched `review_sheet.csv` (or a `post_sheet.csv` derived from
+  it, Step 4b).
 
 ### Step 3 -- decide the final picks
 
@@ -1257,14 +1257,15 @@ PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe -m soccer_highlights.cli \
   --clips clip_0NN.mp4,clip_0MM.mp4,... \
   --dry-run
 ```
-Confirms: files exist and are under the 50MB limit, captions resolve (and are
-real Farsi, not `?` mojibake -- see Step 2's warning), bot credentials work
-(`getMe` check). `PYTHONIOENCODING=utf-8` avoids a `UnicodeEncodeError` crash when
-printing Farsi captions to a cp1252 Windows console -- cosmetic only, doesn't
-affect what actually gets sent, but without it you can't read the dry-run output.
-**Read every Farsi caption in the dry-run output for non-words**: Gemini can
-emit wrong-but-valid characters, not just `?` mojibake (2026-10-04: "شواب" for
-"شوت") -- fix them in `post_sheet.csv` (Step 4b), never in `review_sheet.csv`.
+Confirms: files exist and are under the 50MB limit, the send order, and that bot
+credentials work (`getMe` check).
+
+**No message text is attached** (Kaveh, 2026-11-30): the ticker already burns the
+Farsi caption into each video (Step 4), so a clip posts as a bare video. Add
+`--captions` only when the clips were exported without the ticker
+(`--no-ticker`); it attaches `gemini_caption` (falling back to the clip_file
+name), and `PYTHONIOENCODING=utf-8` then keeps the Farsi dry-run output from
+crashing a cp1252 Windows console.
 
 **Posted in chronological (game) order automatically, not the order `--clips`
 lists them in** (fixed 2026-09-08, after Sep-06 was posted in rank/score
@@ -1283,8 +1284,7 @@ it), not a post-processing pass.
 `disable_notification`, so the group's phones don't buzz. The Nov-08 exports finished at 03:30 and
 the group is a dozen dads; check the clock before the real send.
 
-**Then the real send**, same command minus `--dry-run`. Caption is each clip's
-`gemini_caption` (Farsi) from the review sheet. Successfully-sent clips are
+**Then the real send**, same command minus `--dry-run`. Successfully-sent clips are
 recorded in `<clips-dir>/.telegram_sent.json`; **a rerun skips anything already
 in that file**, so it's always safe to re-run after a partial failure without
 double-posting to the group.
@@ -1297,8 +1297,10 @@ connection is slower still, raise it for one run without editing config:
 `SOCCER_HL__TELEGRAM__REQUEST_TIMEOUT_SECONDS=1800`. Posting in batches of ~3
 clips also keeps any single failure cheap, and the sent-file makes resuming free.
 
-`--review-sheet` here only needs `clip_file`/`gemini_caption` -- point it at the
-**original** `review_sheet.csv`, not an Excel-edited copy (Step 2's warning).
+`--review-sheet` here only needs `clip_file`/`start_seconds` (plus
+`gemini_caption` with `--captions`) -- point it at the **original**
+`review_sheet.csv` or `post_sheet.csv`, not an Excel-edited copy (Step 2's
+warning).
 
 ### Step 5b -- the final group message (`telegram-message`)
 
@@ -1410,7 +1412,7 @@ pass over the existing master. No caption bar on the timelapse.
 
 **Filing**: the render goes to a local scratch dir (never straight to Drive); copy `timelapse_final.mp4` into the game's `Share\` folder so the game's posted artifacts live in one place.
 
-**Posting**: not part of `telegram-post`'s sheet-driven flow (it isn't a `review_sheet.csv` row) -- send it as a separate `telegram-post`/`sendVideo`-equivalent call with its own short Farsi caption, after the regular picked clips.
+**Posting**: not part of `telegram-post`'s sheet-driven flow (it isn't a `review_sheet.csv` row) -- send it as a separate `telegram.send_video` call with its own short Farsi caption (it has no ticker, so this one keeps its text), after the regular picked clips.
 
 ---
 
@@ -1451,12 +1453,12 @@ pass over the existing master. No caption bar on the timelapse.
 | Tapped goal clip scores <3, describes midfield play or a stoppage (e.g. keeper swapping gloves) | Tap landed well after the goal; the 15s lookback / peak-anchored window starts after the ball is in the net | Step 1c (watch neighbours, shift the window earlier in `post_sheet.csv`); if no clip contains the goal, Step 1d `goal_search.py` |
 | High-score clip "is a goal" but has no tap, while tap totals match the final score | Gemini hallucination (post/crossbar shots, captions on untapped clips) or a late tap credited to a later clip | Watch it; trust the tally arithmetic over Gemini (Step 1c) |
 | Gemini describe `The read operation timed out` on ~1/3 of clips | 60s `gemini.request_timeout_seconds` default is too short for fps=10 video uploads | `SOCCER_HL__GEMINI__REQUEST_TIMEOUT_SECONDS=420`; retry only the failed rows via `run_describe_only` in a scratch script, not a full `pre-label` re-run (Step 1). Hit 2026-10-04: 20/61 failed, 17 recovered at 240s, last 3 at 420s |
-| Farsi caption reads fine but contains a non-word (e.g. "شواب" for "شوت") | Gemini emits wrong-but-valid characters, not only `?` mojibake | Read captions in the Step 5 dry-run; fix in `post_sheet.csv` |
+| Farsi caption reads fine but contains a non-word (e.g. "شواب" for "شوت") | Gemini emits wrong-but-valid characters, not only `?` mojibake | No proofreading gate; if one is worth fixing, edit `post_sheet.csv` before export (after export, also delete the clip's output and re-export) |
 | Exports far slower than the same work idle | A Drive copy/sync or another agent competing for the CPU | Run heavy jobs one at a time (Step 4: ~10x realtime idle vs ~18 min/clip contended on Oct-04) |
 | Where do the raw MP4/.LRF live for a new game? | Since 2026-11-08 raw video is NOT copied to Drive (slow sync, little value) | `--source-dir` = the memory card (`D:/DCIM/DJI_001`) for the whole game, card stays inserted until exports are done; only the tally CSVs go to `<date>\Raw\` (Step 0) |
 | Every tap lands ~55 min before the camera's first chunk / "marked but not recorded" on a DST Sunday | Camera synced before the clock change, still on the old offset; tallies are true local time | `--clock-offset-seconds +3600` (fall back) / `-3600` (spring forward), Step 0c |
 | Second-half goals tiered as near/far wrongly on a game with no halftime pause | `detect_halftime_seconds` returned a filename-rounding boundary (no recording gap) | `pre-label --halftime-seconds <empty-field second>`, Step 0c |
-| Posted captions are gibberish or contain odd characters (Nov-08: r03, r04, r10 -- whole captions of random Arabic-script letters; r36/r40 stray letters) | Gemini sometimes degenerates mid-caption, and a regeneration can degenerate again | Character-check every caption against the Persian alphabet before posting (no dry-run needed for that), redo or hand-write the bad ones in `post_sheet.csv`; normalise Arabic yeh/kaf (U+064A/U+0649/U+0643) to Persian (U+06CC/U+06A9) |
+| Posted captions are gibberish or contain odd characters (Nov-08: r03, r04, r10 -- whole captions of random Arabic-script letters; r36/r40 stray letters) | Gemini sometimes degenerates mid-caption, and a regeneration can degenerate again | Character-check every caption against the Persian alphabet before export (it is burned into the video), redo or hand-write the bad ones in `post_sheet.csv`; normalise Arabic yeh/kaf (U+064A/U+0649/U+0643) to Persian (U+06CC/U+06A9) |
 | Caption says "goal" on a clip where the scoreboard does not move (or says "narrowly missed" on a real goal) | Gemini overcalls goals and sometimes ignores `tap_context`; Nov-08 had 7 goal-claiming non-goals and a goal captioned as a miss | The real goals are the tap-confirmed ones: regenerate non-goals with `tap_context` "NOT a goal", hand-write goal captions (Gemini kept saying "narrowly wide" for r18 even when told it was a goal) |
 | `telegram-post` dies with `TimeoutError: The read operation timed out` mid-batch | The server never answered, but the message MAY have been posted (Nov-08 r02: message 226 was in the group) -- a rerun would double-post it | Probe, don't retry blind: `editMessageReplyMarkup` on last_sent_id+1 (chat_id + message_id only) answers "message is not modified" (exists, the bot's) or "message to edit not found"; record a posted clip in `.telegram_sent.json` by hand, then rerun. The loader now raises a clear error instead of crashing |
 | Review-clip cyan boxes / exports cut the goal off | `crop.boxes` were drawn for a different camera mount | Step 0e before every end-cam `pre-label` |

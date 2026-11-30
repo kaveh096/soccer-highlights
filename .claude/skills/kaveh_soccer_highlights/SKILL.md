@@ -39,7 +39,8 @@ himself and picks the real favorites (score is for *sorting*, not an automatic
 cutoff) -> the picks get re-encoded at share quality, with a scoreboard burned into
 the video (running score + time of day, or just the time on a game with no watch
 marks) and the broadcast ticker scrolling the Farsi caption under it -> posted to
-a Telegram group with the same caption.
+a Telegram group as bare videos (no message text: the caption is already in the
+picture).
 
 ## Where the deep history lives (don't duplicate it here)
 

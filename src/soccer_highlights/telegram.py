@@ -118,7 +118,9 @@ def send_video(video_path: Path, caption: str, cfg: TelegramConfig, silent: bool
             f"{video_path.name} is {size_mb:.1f}MB, over Telegram's {cfg.max_file_size_mb:.0f}MB bot-upload limit"
         )
 
-    fields = {"chat_id": chat_id, "caption": caption, "supports_streaming": "true"}
+    fields = {"chat_id": chat_id, "supports_streaming": "true"}
+    if caption:
+        fields["caption"] = caption
     if silent:
         fields["disable_notification"] = "true"
     return _post("sendVideo", cfg, fields, "video", video_path)
