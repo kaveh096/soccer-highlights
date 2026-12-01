@@ -21,6 +21,9 @@ Correctness notes worth keeping in mind:
   * Segments are validated with render.is_playable, not by size -- a killed
     encode leaves a big file with no moov atom that no player will open.
     Truncated leftovers are deleted and re-rendered rather than trusted.
+  * A failed read of the source fails the segment, which is retried
+    (render.encode_with_retries, 2026-11-30); a segment file appears only after
+    a successful encode. The laptop is kept awake while the script runs.
   * Encoding goes through render._encode_piece with the project's own
     ExportConfig, so segment settings are byte-for-byte what export-picks
     would have produced; the concat is stream-copied (no re-encode).
@@ -94,17 +97,14 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-_MAX_ATTEMPTS = 3  # per segment, only for hung (timed-out) encodes
-
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 
-from soccer_highlights import picks, render, ticker  # noqa: E402
+from soccer_highlights import picks, power, render, ticker  # noqa: E402
 from soccer_highlights.config import CropConfig, TrimConfig, load_config  # noqa: E402
 from soccer_highlights.discovery import discover_chunks, slice_start_epoch  # noqa: E402
 from soccer_highlights.timeline import Interval, map_interval_to_chunks  # noqa: E402
@@ -322,59 +322,59 @@ def main() -> None:
     # scrolling smoothly across segment joins and into the replay.
     offsets = [sum(s.output_seconds for s in segments[:i]) for i in range(len(segments))]
 
-    rendered = 0
-    for i, (seg, seg_path) in enumerate(zip(segments, seg_paths)):
-        if render.is_playable(seg_path):
-            continue
-        if rendered >= args.max_segments:
-            break
-        seg_path.unlink(missing_ok=True)  # drop a truncated leftover from a killed run
-        print(
-            f"Rendering seg {i + 1}/{len(segments)} of {clip_file}: {seg.describe()} @ crf{args.crf} crop={pick.region}",
-            flush=True,
-        )
-        # A hung ffmpeg is killed by render.encode_timeout_seconds and retried
-        # here (2026-10-13: one segment hung ~41h unattended; the identical
-        # re-render took 131s).
-        options: dict[str, object] = {} if caption is None else {"ticker": render.TickerPiece(caption, offsets[i])}
-        if pick.bright:
-            options["brighten"] = True
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
-            try:
+    with power.keep_awake():
+        rendered = 0
+        for i, (seg, seg_path) in enumerate(zip(segments, seg_paths)):
+            if render.is_playable(seg_path):
+                continue
+            if rendered >= args.max_segments:
+                break
+            seg_path.unlink(missing_ok=True)  # drop a truncated leftover from a killed run
+            print(
+                f"Rendering seg {i + 1}/{len(segments)} of {clip_file}: {seg.describe()} @ crf{args.crf} crop={pick.region}",
+                flush=True,
+            )
+            # A hung ffmpeg is killed by render.encode_timeout_seconds and, like
+            # a failed read, retried (2026-10-13: one segment hung ~41h
+            # unattended; the identical re-render took 131s).
+            options: dict[str, object] = {} if caption is None else {"ticker": render.TickerPiece(caption, offsets[i])}
+            if pick.bright:
+                options["brighten"] = True
+
+            def encode(target: Path) -> None:
                 if isinstance(seg, ReplaySegment):
-                    render.encode_replay_piece(seg.piece, seg_path, cfg.export, full_score, crop, **options)
+                    render.encode_replay_piece(seg.piece, target, cfg.export, full_score, crop, **options)
                 else:
                     render._encode_piece(
-                        seg.source_path, seg.start, seg.duration, seg_path, cfg.export,
+                        seg.source_path, seg.start, seg.duration, target, cfg.export,
                         seg.epoch_base, score, seg.clip_offset, crop, **options,
                     )
-                break
-            except subprocess.TimeoutExpired:
-                seg_path.unlink(missing_ok=True)
-                print(f"seg {i + 1} timed out (attempt {attempt}/{_MAX_ATTEMPTS})", flush=True)
-                if attempt == _MAX_ATTEMPTS:
-                    raise SystemExit(f"segment {i} hung {_MAX_ATTEMPTS} times -- investigate the source window")
-        if not render.is_playable(seg_path):
-            raise SystemExit(f"segment {i} came out unplayable -- rerun to retry it")
-        rendered += 1
 
-    done = sum(1 for p in seg_paths if render.is_playable(p))
-    print(f"{done}/{len(seg_paths)} segments ready for {clip_file}")
-    if done != len(seg_paths):
-        print("Run the same command again to continue.")
-        return
+            try:
+                render.encode_with_retries(seg_path, encode)
+            except render.EncodeError as exc:
+                raise SystemExit(f"segment {i + 1}/{len(segments)}: {exc}")
+            if not render.is_playable(seg_path):
+                raise SystemExit(f"segment {i} came out unplayable -- rerun to retry it")
+            rendered += 1
 
-    render.concat_clips(seg_paths, final_path, force_reencode=False)
-    if not render.is_playable(final_path):
-        raise SystemExit("concat produced an unplayable file")
-    for p in seg_paths:
-        p.unlink(missing_ok=True)
-    (seg_dir / "plan.json").unlink(missing_ok=True)
-    seg_dir.rmdir()
-    size = final_path.stat().st_size
-    print(f"DONE {clip_file}: {size:,} bytes ({size / 1e6:.1f} MB)")
-    if size >= 50_000_000:
-        print("WARNING: over Telegram's 50MB limit -- delete it and rerun with a higher --crf")
+        done = sum(1 for p in seg_paths if render.is_playable(p))
+        print(f"{done}/{len(seg_paths)} segments ready for {clip_file}")
+        if done != len(seg_paths):
+            print("Run the same command again to continue.")
+            return
+
+        render.concat_clips(seg_paths, final_path, force_reencode=False)
+        if not render.is_playable(final_path):
+            raise SystemExit("concat produced an unplayable file")
+        for p in seg_paths:
+            p.unlink(missing_ok=True)
+        (seg_dir / "plan.json").unlink(missing_ok=True)
+        seg_dir.rmdir()
+        size = final_path.stat().st_size
+        print(f"DONE {clip_file}: {size:,} bytes ({size / 1e6:.1f} MB)")
+        if size >= 50_000_000:
+            print("WARNING: over Telegram's 50MB limit -- delete it and rerun with a higher --crf")
 
 
 if __name__ == "__main__":

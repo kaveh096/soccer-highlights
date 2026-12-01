@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -261,6 +263,55 @@ def encode_timeout_seconds(duration: float) -> float:
     a 15 min floor is ~3x slower than anything observed and still turns a
     hang into a retry within the hour."""
     return max(900.0, duration * 120.0)
+
+
+_ENCODE_ATTEMPTS = 3
+_RETRY_WAIT_SECONDS = 30.0  # a card reader that dropped out needs a moment to come back
+
+
+class EncodeError(RuntimeError):
+    """An encode failed on every attempt."""
+
+
+def read_error_args(cfg: ExportConfig) -> list[str]:
+    """ffmpeg's `-xerror`, which makes a failed read fail the encode.
+
+    By default ffmpeg treats a read error on an input as the end of that input
+    and exits 0: the looped overlay images then hold the last footage frame to
+    the requested length, so the output looks complete (2026-11-30: a card read
+    error left a clip "DONE" with 3.7s frozen and silent)."""
+    return ["-xerror"] if cfg.fail_on_read_error else []
+
+
+def encode_with_retries(out_path: Path, encode: Callable[[Path], None]) -> None:
+    """Run one encode until it succeeds, at most `_ENCODE_ATTEMPTS` times.
+
+    `encode` writes to the path it is given, a scratch name beside `out_path`
+    that is renamed only after success -- a failed ffmpeg can still leave a
+    playable file, which `is_playable` would take for a finished one. Retries
+    cover a failed or hung ffmpeg/ffprobe (a card reader reset); anything else
+    is raised at once."""
+    partial = out_path.with_name(f"{out_path.stem}.partial{out_path.suffix}")
+    for attempt in range(1, _ENCODE_ATTEMPTS + 1):
+        try:
+            encode(partial)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            partial.unlink(missing_ok=True)
+            reason = (
+                f"hung, killed after {exc.timeout:.0f}s"
+                if isinstance(exc, subprocess.TimeoutExpired)
+                else f"exit code {exc.returncode}"
+            )
+            print(f"!! {out_path.name}: attempt {attempt}/{_ENCODE_ATTEMPTS} failed ({reason})", flush=True)
+            if attempt == _ENCODE_ATTEMPTS:
+                raise EncodeError(
+                    f"{out_path.name} failed {_ENCODE_ATTEMPTS} times -- check the source drive or memory card, "
+                    "then rerun the same command"
+                ) from exc
+            time.sleep(_RETRY_WAIT_SECONDS)
+        else:
+            partial.replace(out_path)
+            return
 
 
 @dataclass(frozen=True)
@@ -524,6 +575,8 @@ def _encode_piece(
                 "-i", f"anullsrc=channel_layout={audio.channel_layout}:sample_rate={audio.sample_rate}",
             ]
     encode_args = [
+        # Export only: a review clip is a disposable proxy and stays lenient.
+        *(read_error_args(cfg) if isinstance(cfg, ExportConfig) else []),
         "-c:v", "libx264", "-preset", cfg.preset, "-crf", str(cfg.crf), "-threads", str(cfg.threads),
         "-c:a", "aac", "-strict", "-2", "-b:a", f"{cfg.audio_bitrate_kbps}k", *audio_args,
     ]
@@ -822,7 +875,10 @@ def render_export_clip(
     `caption` (2026-11-29) brands the clip: None = no ticker at all, "" = the
     corner logo only, text = the scrolling caption bar as well.
 
-    `brighten` (2026-11-30) lifts underexposed footage in every piece."""
+    `brighten` (2026-11-30) lifts underexposed footage in every piece.
+
+    Each piece is retried if its encode fails (see `encode_with_retries`);
+    raises EncodeError when one never succeeds, and then writes no `out_path`."""
 
     def options(output_offset: float) -> dict[str, object]:
         chosen: dict[str, object] = {"brighten": True} if brighten else {}
@@ -833,16 +889,19 @@ def render_export_clip(
     if len(slices) == 1 and replay is None:
         cs = slices[0]
         epoch_base = slice_start_epoch(cs.chunk, cs.local_start_seconds)
-        _encode_piece(
-            cs.chunk.mp4_path,
-            cs.local_start_seconds,
-            cs.local_end_seconds - cs.local_start_seconds,
+        encode_with_retries(
             out_path,
-            cfg,
-            epoch_base,
-            score,
-            crop=crop,
-            **options(0.0),
+            lambda target: _encode_piece(
+                cs.chunk.mp4_path,
+                cs.local_start_seconds,
+                cs.local_end_seconds - cs.local_start_seconds,
+                target,
+                cfg,
+                epoch_base,
+                score,
+                crop=crop,
+                **options(0.0),
+            ),
         )
         return
 
@@ -852,17 +911,21 @@ def render_export_clip(
         part_path = tmp_dir / f"{out_path.stem}_part{i}.mp4"
         epoch_base = slice_start_epoch(cs.chunk, cs.local_start_seconds)
         duration = cs.local_end_seconds - cs.local_start_seconds
-        _encode_piece(
-            cs.chunk.mp4_path,
-            cs.local_start_seconds,
-            duration,
+        # The lambda runs before the loop moves on, so the loop variables are current.
+        encode_with_retries(
             part_path,
-            cfg,
-            epoch_base,
-            score,
-            piece_start,
-            crop,
-            **options(piece_start),
+            lambda target: _encode_piece(
+                cs.chunk.mp4_path,
+                cs.local_start_seconds,
+                duration,
+                target,
+                cfg,
+                epoch_base,
+                score,
+                piece_start,
+                crop,
+                **options(piece_start),
+            ),
         )
         piece_start += duration
         part_paths.append(part_path)
@@ -871,9 +934,12 @@ def render_export_clip(
         output_offset = piece_start  # the replay starts where the live part ends
         for i, piece in enumerate(replay_pieces(replay)):
             part_path = tmp_dir / f"{out_path.stem}_replay{i}.mp4"
-            encode_replay_piece(
-                piece, part_path, cfg, replay_score if replay_score is not None else score, crop,
-                **options(output_offset),
+            encode_with_retries(
+                part_path,
+                lambda target: encode_replay_piece(
+                    piece, target, cfg, replay_score if replay_score is not None else score, crop,
+                    **options(output_offset),
+                ),
             )
             output_offset += piece.output_seconds
             part_paths.append(part_path)

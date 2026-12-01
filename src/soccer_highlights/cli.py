@@ -132,6 +132,7 @@ from soccer_highlights import (
     exposure,
     label_audit,
     marks,
+    power,
     render,
     review_overlay,
     telegram,
@@ -321,7 +322,7 @@ def cmd_export(cfg: Config, out_dir_override: str | None, burn_in_time: bool = T
     out_dir = Path(out_dir_override) if out_dir_override else Path(export_cfg.dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="soccer_hl_export_") as tmp_dir_str:
+    with power.keep_awake(), tempfile.TemporaryDirectory(prefix="soccer_hl_export_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
         skipped = 0
         for i, interval in enumerate(merged):
@@ -331,7 +332,10 @@ def cmd_export(cfg: Config, out_dir_override: str | None, burn_in_time: bool = T
                 continue
             slices = map_interval_to_chunks(interval, chunks)
             print(f"Exporting {i + 1}/{len(merged)}: {clip_path.name} ({interval.end_seconds - interval.start_seconds:.1f}s)")
-            render.render_export_clip(slices, clip_path, tmp_dir, export_cfg)
+            try:
+                render.render_export_clip(slices, clip_path, tmp_dir, export_cfg)
+            except render.EncodeError as exc:
+                raise SystemExit(f"Export stopped at {clip_path.name}: {exc}")
 
     if skipped:
         print(f"Skipped {skipped} already-exported clip(s) in {out_dir}")
@@ -427,7 +431,7 @@ def cmd_export_picks(
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             raise SystemExit(f"Ticker artwork failed, nothing rendered (--no-ticker exports without it): {exc}")
 
-    with tempfile.TemporaryDirectory(prefix="soccer_hl_export_picks_") as tmp_dir_str:
+    with power.keep_awake(), tempfile.TemporaryDirectory(prefix="soccer_hl_export_picks_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
         for i, (pick, interval, replay) in enumerate(plans):
             clip_path = out_dir / pick.clip_file
@@ -451,9 +455,12 @@ def cmd_export_picks(
             options: dict[str, object] = {} if captions[i] is None else {"caption": captions[i]}
             if pick.bright:
                 options["brighten"] = True
-            render.render_export_clip(
-                slices, clip_path, tmp_dir, export_cfg, live_score, crop, replay, score, **options
-            )
+            try:
+                render.render_export_clip(
+                    slices, clip_path, tmp_dir, export_cfg, live_score, crop, replay, score, **options
+                )
+            except render.EncodeError as exc:
+                raise SystemExit(f"Export stopped at {clip_path.name}: {exc}")
 
     print(f"\nExported {len(plans)} clip(s) to {out_dir}")
 

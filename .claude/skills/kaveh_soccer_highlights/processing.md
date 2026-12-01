@@ -1263,6 +1263,18 @@ until it prints `DONE`:
   --out-dir "C:/local/scratch/export" [--seg-seconds 11.0] [--max-segments 1]
 ```
 
+**A failed card read fails the export** (2026-11-30: a render finished `DONE`
+with its last 3.7s frozen and silent). ffmpeg's default is to treat a read error
+as the end of the file and exit 0, so `export-picks`, `export`, `seg_render.py`
+and `timelapse_render.py` run it with `-xerror`, retry a failed encode up to 3
+times (30s apart), and give a file its final name only after a successful encode
+(a leftover `*.partial.mp4` is a killed or interrupted run; safe to delete). If
+all 3 attempts fail the command stops with a message: check the card, rerun to
+resume. `export.fail_on_read_error: false` restores the lenient behaviour, only
+for a file that fails every time -- watch that clip afterwards. These four also
+keep the display awake while they render (`power.keep_awake`). `pre-label`'s
+review clips and `goal_search.py` do neither.
+
 **Always verify an export before trusting it.** A killed render leaves a large
 file with no `moov` atom that no player will open. `export-picks` and
 `seg_render.py` both now check with `render.is_playable()` (an `ffprobe`
@@ -1474,6 +1486,8 @@ pass over the existing master. No caption bar on the timelapse.
 | Render dies partway, leaves a big file | Killed mid-encode -- no `moov` atom written | Never trust `size > 0`; `render.is_playable()` / `ffprobe` it. `export-picks` + `seg_render.py` now auto-delete and re-render these |
 | Long render killed repeatedly, no progress | Writing straight to the Google Drive path stalls (Drive FS events in the Windows event log) | Render to a local dir, copy to `Share\` after |
 | Pitch looks murky in exported clips | Camera exposed for the bright sky, or a far crop under cloud | Step 3b: `exposure-check`, then `bright` on the picks Kaveh approves |
+| `Error during demuxing` / `attempt 1/3 failed` during an export or timelapse | The memory card read failed (reader reset, loose card) | It retries by itself; if it gives up, reseat the card and rerun the same command |
+| Screen stays on through a long export or timelapse | Intended: renders request the display so the laptop doesn't idle into Modern Standby | Nothing to do. Lid close / power button still sleep it |
 | Clip too long to render in one run | ~37x realtime means >15s of footage blows a 10-min timeout | `scripts/seg_render.py`, rerun until `DONE` |
 | Exported clip over 50MB | One global CRF can't fit both long and short clips; size varies ~5x with motion | Per-clip CRF (Step 4 table); re-measure, don't extrapolate the +6-CRF rule |
 | `telegram-post` times out mid-upload | `request_timeout_seconds` covers the whole upload | Default is now 900s; raise via `SOCCER_HL__TELEGRAM__REQUEST_TIMEOUT_SECONDS`, post in small batches |

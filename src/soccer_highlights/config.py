@@ -213,6 +213,11 @@ class ExportConfig:
     preset: str = "medium"
     threads: int = 0  # 0 = let ffmpeg use all available cores
     audio_bitrate_kbps: int = 192
+    # A failed read of the source (a memory card glitch) fails the encode, which
+    # is then retried. ffmpeg's own default is to end the clip there and report
+    # success (2026-11-30). Set false only to get a clip out of footage that
+    # fails every time, i.e. a permanently damaged file.
+    fail_on_read_error: bool = True
     # Preserve the source's original channel count -- this is the sharing
     # deliverable, not a cheap review clip, so it should NOT be downmixed
     # to mono (a bug in the first cut of this config: it was forced mono

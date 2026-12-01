@@ -396,6 +396,10 @@ picture).
   (`entries[:i+1]`) that discarded 30 already-cached rows when killed mid-loop.
   **When adding any resume/skip check, validate the artifact, don't just stat
   it** -- and write whole files, not prefixes.
+- **A memory card read error used to pass as a finished export** (2026-11-30,
+  fixed): ffmpeg ends the input there and exits 0. Export and timelapse encodes
+  now fail on it, retry, and keep the display awake (processing.md Step 4).
+  Review clips and goal search are still lenient.
 - **Anything over ~15s of footage cannot be exported in one command run** at 37x
   realtime. Use `scripts/seg_render.py`, and render to a local dir rather than
   straight to the Google Drive path (large writes there stall and get killed).

@@ -63,7 +63,7 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 
-from soccer_highlights import marks, render, scoreboard, ticker  # noqa: E402
+from soccer_highlights import marks, power, render, scoreboard, ticker  # noqa: E402
 from soccer_highlights.config import load_config  # noqa: E402
 from soccer_highlights.discovery import discover_chunks, slice_start_epoch  # noqa: E402
 
@@ -135,6 +135,7 @@ def render_chunk_piece(
     )
     _run_ffmpeg(
         [
+            *render.read_error_args(cfg.export),
             "-i", str(lrf_path),
             "-loop", "1",
             "-i", str(chrome_path),
@@ -181,7 +182,14 @@ def main() -> None:
     parser.add_argument("--final-crf", type=int, default=23, help="CRF for the final size-fitting mux pass (re-run cheaply to retune)")
     parser.add_argument("--no-ticker", action="store_true", help="No channel logo in the top-right corner")
     args = parser.parse_args()
+    try:
+        with power.keep_awake():
+            _render(args)
+    except render.EncodeError as exc:
+        raise SystemExit(str(exc))
 
+
+def _render(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = load_config()
@@ -207,7 +215,10 @@ def main() -> None:
             continue
         print(f"Rendering chunk {chunk.sequence} ({chunk.duration_seconds:.1f}s -> {chunk.duration_seconds / speed_factor:.2f}s)...")
         piece_path.unlink(missing_ok=True)
-        render_chunk_piece(chunk, events, speed_factor, cfg, piece_path)
+        # The lambda runs before the loop moves on, so `chunk` is current.
+        render.encode_with_retries(
+            piece_path, lambda target: render_chunk_piece(chunk, events, speed_factor, cfg, target)
+        )
         if not render.is_playable(piece_path):
             raise SystemExit(f"chunk {chunk.sequence} came out unplayable -- rerun to retry it")
 
@@ -237,13 +248,17 @@ def main() -> None:
     local_start = audio_start - owning_chunk.global_start_seconds
     audio_path = out_dir / "audio_snippet.m4a"
     print(f"Extracting {audio_len:.1f}s real-speed audio from chunk {owning_chunk.sequence} @ {local_start:.1f}s...")
-    _run_ffmpeg(
-        [
-            "-ss", f"{local_start:.3f}", "-t", f"{audio_len:.3f}",
-            "-i", str(owning_chunk.mp4_path),
-            "-vn", "-c:a", "aac", "-b:a", "160k",
-            str(audio_path),
-        ]
+    render.encode_with_retries(
+        audio_path,
+        lambda target: _run_ffmpeg(
+            [
+                *render.read_error_args(cfg.export),
+                "-ss", f"{local_start:.3f}", "-t", f"{audio_len:.3f}",
+                "-i", str(owning_chunk.mp4_path),
+                "-vn", "-c:a", "aac", "-b:a", "160k",
+                str(target),
+            ]
+        ),
     )
 
     final_path = out_dir / "timelapse_final.mp4"

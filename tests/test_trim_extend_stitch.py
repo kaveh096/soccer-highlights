@@ -480,6 +480,7 @@ def test_render_export_clip_appends_a_stitch_with_its_own_crop_and_the_live_crop
 
     def fake_encode(source, start, duration, out, cfg, epoch=None, score=None, piece_start=0.0, crop=None, slomo_speed=None, show_speed=True):
         encoded.append((start, duration, piece_start, crop, slomo_speed, show_speed))
+        Path(out).write_bytes(b"x")
 
     monkeypatch.setattr(render, "_encode_piece", fake_encode)
     monkeypatch.setattr(render, "concat_clips", lambda parts, out, force_reencode=False: concatenated.append(list(parts)))

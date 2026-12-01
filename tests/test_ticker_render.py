@@ -182,7 +182,10 @@ def _chunk(seq: int, global_start: float, duration: float) -> Chunk:
 @pytest.fixture
 def pieces(monkeypatch: pytest.MonkeyPatch) -> list[TickerPiece | None]:
     seen: list[TickerPiece | None] = []
-    monkeypatch.setattr(render, "_encode_piece", lambda *a, ticker=None, **k: seen.append(ticker))
+    monkeypatch.setattr(
+        render, "_encode_piece",
+        lambda source, start, duration, out, *a, ticker=None, **k: (seen.append(ticker), out.write_bytes(b"x")),
+    )
     monkeypatch.setattr(render, "concat_clips", lambda *a, **k: None)
     return seen
 

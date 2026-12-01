@@ -99,7 +99,7 @@ def test_live_clock_only_args_are_unchanged_without_crop_or_slomo(calls):
     assert args == [
         "-ss", "12.500", "-i", "src.mp4", "-t", "5.000",
         "-vf", "scale=2560:-2,fps=30.0,drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{pts\\:gmtime\\:1700000000.000\\:%b %d %I.%M.%S %p}':x=24:y=24:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=8",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-threads", "0",
+        "-xerror", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-threads", "0",
         "-c:a", "aac", "-strict", "-2", "-b:a", "192k", "o.mp4",
     ]  # fmt: skip
 
@@ -111,7 +111,7 @@ def test_live_scoreboard_args_are_unchanged_without_crop_or_slomo(calls):
         "-filter_complex",
         "[0:v]scale=2560:-2,fps=30.0[v];[v][1:v]overlay=x=28:y=28[bg];[bg]drawtext=fontfile='C\\:/Windows/Fonts/arialbd.ttf':text='2 - 1':x=344-text_w/2:y=90-text_h/2:fontsize=64:fontcolor=0xF7F9FC:enable='lt(t,3.000)',drawtext=fontfile='C\\:/Windows/Fonts/arialbd.ttf':text='3 - 1':x=344-text_w/2:y=90-text_h/2:fontsize=64:fontcolor=0xF7F9FC:enable='gte(t,3.000)',drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{pts\\:gmtime\\:1700000000.000\\:%I.%M.%S %p}':x=693:y=90-text_h/2:fontsize=46:fontcolor=0xCBD2DC[vout]",
         "-map", "[vout]", "-map", "0:a?", "-t", "5.000",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-threads", "0",
+        "-xerror", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-threads", "0",
         "-c:a", "aac", "-strict", "-2", "-b:a", "192k", "o.mp4",
     ]  # fmt: skip
 
@@ -314,6 +314,7 @@ def test_render_export_clip_appends_the_replay_and_passes_crop_to_both(monkeypat
 
     def fake_encode(source, start, duration, out, cfg, epoch=None, score=None, piece_start=0.0, crop=None, slomo_speed=None):
         encoded.append((start, duration, piece_start, crop, slomo_speed))
+        Path(out).write_bytes(b"x")
 
     monkeypatch.setattr(render, "_encode_piece", fake_encode)
     monkeypatch.setattr(render, "concat_clips", lambda parts, out, force_reencode=False: concatenated.append(list(parts)))
@@ -328,12 +329,16 @@ def test_render_export_clip_appends_the_replay_and_passes_crop_to_both(monkeypat
     assert [p.name for p in concatenated[0]] == ["r07_part0.mp4", "r07_replay0.mp4"]
 
 
-def test_render_export_clip_without_replay_encodes_straight_to_the_output(monkeypatch, tmp_path):
+def test_render_export_clip_without_replay_encodes_one_piece_and_publishes_it(monkeypatch, tmp_path):
     chunk = _chunk(1, 0.0, 1000.0)
     encoded: list[Path] = []
-    monkeypatch.setattr(render, "_encode_piece", lambda source, start, duration, out, *a, **k: encoded.append(out))
+    monkeypatch.setattr(
+        render, "_encode_piece",
+        lambda source, start, duration, out, *a, **k: (encoded.append(out), out.write_bytes(b"x")),
+    )
     monkeypatch.setattr(render, "concat_clips", lambda *a, **k: pytest.fail("no concat expected"))
 
     render.render_export_clip([ChunkSlice(chunk, 10.0, 20.0)], tmp_path / "x.mp4", tmp_path, ExportConfig())
 
-    assert encoded == [tmp_path / "x.mp4"]
+    assert encoded == [tmp_path / "x.partial.mp4"]
+    assert (tmp_path / "x.mp4").exists()

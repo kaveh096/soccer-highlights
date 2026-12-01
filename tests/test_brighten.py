@@ -123,7 +123,10 @@ def test_bright_uses_the_configured_curve_and_saturation(calls):
 @pytest.fixture
 def pieces(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     seen: list[bool] = []
-    monkeypatch.setattr(render, "_encode_piece", lambda *a, brighten=False, **k: seen.append(brighten))
+    monkeypatch.setattr(
+        render, "_encode_piece",
+        lambda source, start, duration, out, *a, brighten=False, **k: (seen.append(brighten), out.write_bytes(b"x")),
+    )
     monkeypatch.setattr(render, "concat_clips", lambda *a, **k: None)
     return seen
 
