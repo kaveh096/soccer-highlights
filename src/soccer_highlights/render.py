@@ -49,6 +49,16 @@ def _crop_filter(rect: Rect) -> str:
     )
 
 
+def _brighten_filter(cfg: ExportConfig) -> str:
+    """The `bright` pick option: a shadow/midtone lift in 10-bit RGB (the source
+    is 10-bit, so the lift does not band), back to 8-bit before any overlay so
+    the scoreboard and ticker keep their own colours."""
+    return (
+        f"format=gbrp10le,curves=all='{cfg.brighten.curve}',"
+        f"vibrance=intensity={cfg.brighten.vibrance:g},format=yuv420p"
+    )
+
+
 def _slomo_pts_filter(speed: float) -> str:
     """Stretch timestamps by 1/speed. Run on the FULL-RATE decoded stream
     (before `fps`), so a 119.88fps source at speed 0.25 becomes ~29.97fps of
@@ -412,6 +422,7 @@ def _encode_piece(
     slomo_speed: float | None = None,
     show_speed: bool = True,
     ticker: TickerPiece | None = None,
+    brighten: bool = False,
 ) -> None:
     """Encode one piece. `epoch_base` (Unix epoch of the piece's first frame)
     burns a wall-clock overlay on, and `score` burns a running goal counter
@@ -485,13 +496,19 @@ def _encode_piece(
 
     `ticker` (2026-11-29) adds the broadcast caption bar and corner logo, export
     only; None, or `export.ticker.enabled: false`, leaves the command exactly
-    as it was before the ticker existed."""
+    as it was before the ticker existed.
+
+    `brighten` (2026-11-30, the `bright` pick token) lifts underexposed footage,
+    export only, after scale (and after fps for a live piece, so dropped frames
+    cost nothing) and before every overlay."""
     audio_args = ["-ac", "1"] if cfg.mono_audio else []
     replay = slomo_speed is not None
     head = ",".join(([_crop_filter(crop)] if crop is not None else []) + [_scale_filter(cfg.max_width)])
     # Live: fps closes the pre-overlay chain. Replay: fps moves to the very end
     # of the whole chain, after the pts stretch.
     pre_chain = head if replay else f"{head},fps={cfg.fps}"
+    if brighten and isinstance(cfg, ExportConfig):
+        pre_chain = f"{pre_chain},{_brighten_filter(cfg)}"
     post_chain = f",{_slomo_pts_filter(slomo_speed)},fps={cfg.fps}" if replay else ""
     out_duration = duration / slomo_speed if replay else duration
     # A replay is muted (silent track) only when it is slowed: slowed source audio
@@ -748,12 +765,15 @@ def encode_replay_piece(
     score: ScoreOverlay | None = None,
     crop: Rect | None = None,
     ticker: TickerPiece | None = None,
+    brighten: bool = False,
 ) -> None:
     """Encode one replay piece. `crop` is the LIVE part's crop; a stitch piece
     brings its own and ignores it."""
     extra: dict[str, object] = {} if piece.show_speed else {"show_speed": False}
     if ticker is not None:
         extra["ticker"] = ticker
+    if brighten:
+        extra["brighten"] = True
     _encode_piece(
         piece.source_path, piece.start, piece.duration, out_path, cfg,
         piece.epoch_base, score, piece.clip_offset, piece.crop if piece.own_crop else crop, piece.speed,
@@ -771,6 +791,7 @@ def render_export_clip(
     replay: Replay | None = None,
     replay_score: ScoreOverlay | None = None,
     caption: str | None = None,
+    brighten: bool = False,
 ) -> None:
     """Render a (possibly chunk-boundary-spanning) interval as one
     full-resolution, re-encoded delivery clip, always sourced from the
@@ -799,10 +820,15 @@ def render_export_clip(
     score as of that moment. Defaults to `score`.
 
     `caption` (2026-11-29) brands the clip: None = no ticker at all, "" = the
-    corner logo only, text = the scrolling caption bar as well."""
+    corner logo only, text = the scrolling caption bar as well.
 
-    def branding(output_offset: float) -> dict[str, TickerPiece]:
-        return {} if caption is None else {"ticker": TickerPiece(caption, output_offset)}
+    `brighten` (2026-11-30) lifts underexposed footage in every piece."""
+
+    def options(output_offset: float) -> dict[str, object]:
+        chosen: dict[str, object] = {"brighten": True} if brighten else {}
+        if caption is not None:
+            chosen["ticker"] = TickerPiece(caption, output_offset)
+        return chosen
 
     if len(slices) == 1 and replay is None:
         cs = slices[0]
@@ -816,7 +842,7 @@ def render_export_clip(
             epoch_base,
             score,
             crop=crop,
-            **branding(0.0),
+            **options(0.0),
         )
         return
 
@@ -836,7 +862,7 @@ def render_export_clip(
             score,
             piece_start,
             crop,
-            **branding(piece_start),
+            **options(piece_start),
         )
         piece_start += duration
         part_paths.append(part_path)
@@ -847,7 +873,7 @@ def render_export_clip(
             part_path = tmp_dir / f"{out_path.stem}_replay{i}.mp4"
             encode_replay_piece(
                 piece, part_path, cfg, replay_score if replay_score is not None else score, crop,
-                **branding(output_offset),
+                **options(output_offset),
             )
             output_offset += piece.output_seconds
             part_paths.append(part_path)

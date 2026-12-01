@@ -61,7 +61,7 @@ until it prints DONE:
 
 Crop / slow-mo, same grammar as export-picks' pick lines
 (`<rank> [crop=left|center|right|near|far|wide|full] [trim=N|A-B] [extend=N]
-[slomo|slomo=A-B|slomo=A-B@S|slomo@S] [stitch=A-B@CROP[@S]]`):
+[slomo|slomo=A-B|slomo=A-B@S|slomo@S] [stitch=A-B@CROP[@S]] [bright]`):
 
   # one inline pick instead of --clip (the rank resolves against the sheet):
   ... --pick "r07 slomo=6.5-9 crop=left" ...
@@ -311,6 +311,9 @@ def main() -> None:
             stitch.start_seconds, stitch.end_seconds, stitch.crop, stitch.speed,
             [round(v, 6) for v in rect] if rect is not None else None,
         ]
+    if pick.bright:
+        # Only for bright picks, so other in-progress renders keep their plan.
+        plan["brighten"] = [cfg.export.brighten.curve, cfg.export.brighten.vibrance]
     if caption is not None:
         ticker.prepare(cfg.export, [caption])  # fail before discarding or rendering anything
         plan["ticker"] = {"caption": caption, "settings": ticker.settings_digest(cfg.export, cfg.export.max_width)}
@@ -333,15 +336,17 @@ def main() -> None:
         # A hung ffmpeg is killed by render.encode_timeout_seconds and retried
         # here (2026-10-13: one segment hung ~41h unattended; the identical
         # re-render took 131s).
-        branding = {} if caption is None else {"ticker": render.TickerPiece(caption, offsets[i])}
+        options: dict[str, object] = {} if caption is None else {"ticker": render.TickerPiece(caption, offsets[i])}
+        if pick.bright:
+            options["brighten"] = True
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
                 if isinstance(seg, ReplaySegment):
-                    render.encode_replay_piece(seg.piece, seg_path, cfg.export, full_score, crop, **branding)
+                    render.encode_replay_piece(seg.piece, seg_path, cfg.export, full_score, crop, **options)
                 else:
                     render._encode_piece(
                         seg.source_path, seg.start, seg.duration, seg_path, cfg.export,
-                        seg.epoch_base, score, seg.clip_offset, crop, **branding,
+                        seg.epoch_base, score, seg.clip_offset, crop, **options,
                     )
                 break
             except subprocess.TimeoutExpired:

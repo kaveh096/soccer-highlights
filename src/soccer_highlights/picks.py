@@ -8,7 +8,7 @@ are separated by whitespace and/or commas; the rank and the keys are
 case-insensitive (`R01 trim=31, slomo` == `r01 trim=31 slomo`):
 
     <rank> [crop=near|far|wide|left|center|right|full] [trim=N | trim=A-B] [extend=N]
-           [slomo | slomo=A-B | slomo=A-B@S | slomo@S] [stitch=A-B@CROP[@S]]
+           [slomo | slomo=A-B | slomo=A-B@S | slomo@S] [stitch=A-B@CROP[@S]] [bright]
 
     r03
     r05 crop=left
@@ -20,6 +20,10 @@ case-insensitive (`R01 trim=31, slomo` == `r01 trim=31 slomo`):
     r23 extend=6
     r55 stitch=20-26@far
     r55 stitch=20-26@far@0.5
+    r03 bright
+
+`bright` (2026-11-30) lifts an underexposed clip, live part and replays alike
+(`export.brighten`; the `exposure-check` command says which picks need it).
 
 `<rank>` is the `rN` prefix of the rank-named clip_file `name-candidates`
 produces (`r03_s5_746a_c032.mp4`); a full clip_file name (or its stem) is also
@@ -146,6 +150,7 @@ class PickSpec:
     trim_range: tuple[float, float] | None = None  # explicit `trim=A-B` window (review-clip seconds)
     extend: float | None = None  # seconds of source footage appended after the live window
     stitch: Stitch | None = None
+    bright: bool = False  # lift an underexposed clip (export.brighten)
 
 
 @dataclass(frozen=True)
@@ -170,6 +175,7 @@ class ResolvedPick:
     trim: TrimWindow | None = None  # None = export the row's whole [start, end]
     extend_seconds: float = 0.0  # source footage appended after the live window
     stitch: Stitch | None = None
+    bright: bool = False
 
     def export_seconds(self) -> tuple[float, float]:
         """[start, end] in session seconds of the LIVE part actually exported:
@@ -200,12 +206,14 @@ class ResolvedPick:
             parts.append(f"extend={self.extend_seconds:g}")
         if self.stitch is not None:
             parts.append(self.stitch.describe())
+        if self.bright:
+            parts.append("bright")
         return " ".join(parts)
 
 
 def _parse_tokens(tokens: list[str]) -> PickSpec:
     ref = tokens[0]
-    if "=" in ref or ref.lower().startswith(("slomo", "crop", "trim", "extend", "stitch")):
+    if "=" in ref or ref.lower().startswith(("slomo", "crop", "trim", "extend", "stitch", "bright")):
         raise ValueError(f"the line must start with a rank (e.g. r03), got {ref!r}")
     if _RANK_RE.match(ref):
         ref = ref.lower()
@@ -218,9 +226,14 @@ def _parse_tokens(tokens: list[str]) -> PickSpec:
     trim_range: tuple[float, float] | None = None
     extend: float | None = None
     stitch: Stitch | None = None
+    bright = False
     for token in tokens[1:]:
         token = token.lower()
-        if token.startswith("crop="):
+        if token == "bright":
+            if bright:
+                raise ValueError("bright given twice")
+            bright = True
+        elif token.startswith("crop="):
             value = token[len("crop=") :].lower()
             if crop is not None:
                 raise ValueError("crop given twice")
@@ -293,7 +306,7 @@ def _parse_tokens(tokens: list[str]) -> PickSpec:
         raise ValueError("stitch and slomo cannot be combined yet")
     return PickSpec(
         ref=ref, crop=crop, slomo=slomo, window=window, speed=speed, trim=trim,
-        trim_range=trim_range, extend=extend, stitch=stitch,
+        trim_range=trim_range, extend=extend, stitch=stitch, bright=bright,
     )
 
 
@@ -557,7 +570,8 @@ def resolve_picks(
             slomo = SlowMo(start, min(end, clip_seconds), speed)
         resolved.append(
             ResolvedPick(
-                clip_file=clip_file, row=row, region=region, slomo=slomo, trim=trim, extend_seconds=extend, stitch=stitch
+                clip_file=clip_file, row=row, region=region, slomo=slomo, trim=trim, extend_seconds=extend,
+                stitch=stitch, bright=spec.bright,
             )
         )
     if errors:

@@ -156,6 +156,23 @@ class TickerConfig:
 
 
 @dataclass
+class BrightenConfig:
+    """The opt-in `bright` pick option for underexposed footage (2026-11-30).
+    `curve` (ffmpeg `curves` points) lifts shadows and midtones on the source
+    before the 8-bit encode, leaving black and the sky almost where they were;
+    `vibrance` restores the colour a lift flattens. Chosen on the 2026-11-29
+    footage: stronger lifts turned the grass grey. It is not free: shadow noise
+    and file size both go up."""
+
+    curve: str = "0/0 0.03/0.036 0.08/0.145 0.16/0.29 0.35/0.50 0.6/0.665 0.85/0.865 1/1"
+    vibrance: float = 0.18
+    # `exposure-check` calls a pick dark below this lower-half median luma
+    # (16 = black, 235 = white). Calibrated on ONE game (2026-11-29): fine
+    # picks measured 61-78, dim ones 36-55.
+    dark_below_luma: float = 58.0
+
+
+@dataclass
 class ExportConfig:
     # Re-encoded (not stream-copied) delivery clips for sharing -- source
     # footage here is 4K HEVC Main10, which struggles to play on modest
@@ -260,6 +277,7 @@ class ExportConfig:
     replay_badge: bool = True
     replay_badge_flash_hz: float = 1.25
     ticker: TickerConfig = field(default_factory=TickerConfig)
+    brighten: BrightenConfig = field(default_factory=BrightenConfig)
 
 
 @dataclass

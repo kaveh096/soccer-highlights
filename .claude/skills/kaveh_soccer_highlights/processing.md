@@ -938,7 +938,7 @@ order:
 
 ```
 <rank> [crop=near|far|wide|left|center|right|full] [trim=N | trim=A-B] [extend=N]
-      [slomo | slomo=A-B | slomo=A-B@S | slomo@S] [stitch=A-B@CROP[@S]]
+      [slomo | slomo=A-B | slomo=A-B@S | slomo@S] [stitch=A-B@CROP[@S]] [bright]
 
 r03                       # export as-is; crop = the sheet's action_region (the cyan box)
 r04 trim=58               # export [48s, 62s] around the goal; extended to cover the tap
@@ -950,6 +950,7 @@ r01 slomo trim=0-25       # export exactly [0s, 25s]; replay centred on the shee
 r23 extend=6              # whole review clip plus 6 more seconds from the source
 r55 stitch=20-26@far      # after the live clip, replay 20-26s cut with the far box, normal speed
 r55 stitch=20-26@far@0.5  # same at half speed
+r03 bright                # lift a dark clip (Step 3b says which ones need it)
 ```
 
 - `<rank>` = the `rNN` prefix of the rank-named review file (`r3` and a full
@@ -999,9 +1000,50 @@ r55 stitch=20-26@far@0.5  # same at half speed
   as of the replay's source moment, clock on true wall-clock, REPLAY badge (the
   speed is shown only when S != 1). One `stitch` per pick; **it cannot be combined
   with `slomo` yet** (validation error).
+- `bright` (2026-11-30): exposure lift for that pick, live part and replays
+  alike. Off unless written; Step 3b decides where to offer it.
 - Save the lines as-is to `Review\picks.txt` (UTF-8) and pass it straight to
-  Step 4. Every line is validated before anything renders; all bad lines are
-  reported together.
+  Step 3b, then Step 4. Every line is validated before anything renders; all bad
+  lines are reported together.
+
+### Step 3b -- darkness check, then offer the fix (`exposure-check`)
+
+**Run this on the picks of every game, before Step 4.** The camera meters for the
+whole frame, so under a bright sky, or on a far crop under cloud, the pitch comes
+out underexposed (2026-11-29: 11 of 15 picks). The check takes a few minutes at
+most and changes nothing:
+
+```bash
+cd C:/dev/soccer-highlights
+./.venv/Scripts/python.exe -m soccer_highlights.cli \
+  --source-dir "D:/DCIM/DJI_001" \
+  exposure-check \
+  --review-sheet "G:/My Drive/Photos and Movies/Sunday Soccer/<date>/Review/review_sheet.csv" \
+  --picks-file "G:/.../<date>/Review/picks.txt"
+```
+
+It prints one brightness figure per pick (median luma of the lower half of the
+export crop, from the `.LRF` proxy), marks the dark ones, and prints the pick
+lines again with `bright` added to those.
+
+- **No pick is dark:** say so in one line and go on to Step 4.
+- **Some are dark:** tell Kaveh which ones and **ask** whether to brighten them.
+  It is his optional step, never applied on its own. Name the cost: shadow noise
+  about doubles on the darkest clips, files grow up to ~60% at the same CRF,
+  encoding is ~10% slower, and softness on an upscaled far crop stays. If he says
+  yes, save the printed lines as `Review\picks.txt`.
+- Show him a before/after frame when the look is new to him or a figure is close
+  to the threshold.
+- The threshold (`export.brighten.dark_below_luma: 58`) was calibrated on ONE
+  game (fine picks 61-78, dim 36-55). Look at a frame before trusting a value
+  within a few points of it, and move the threshold in `config/default.yaml` if
+  it proves wrong.
+- Re-doing an already exported clip: add `bright` to its line and delete that
+  output first (both export commands skip a finished file). `seg_render.py`
+  discards stale segments by itself.
+- The curve and saturation boost live under `export.brighten`. Stronger lifts
+  were tried and rejected (the grass turned grey).
+- The whole-game timelapse is not brightened.
 
 ### Step 4 -- export share-quality clips (`export-picks`)
 
@@ -1431,6 +1473,7 @@ pass over the existing master. No caption bar on the timelapse.
 | Two heavy jobs compete for CPU | Another render/API job still running | `Get-CimInstance Win32_Process \| Where-Object Name -match 'ffmpeg\|python'` before starting a heavy step |
 | Render dies partway, leaves a big file | Killed mid-encode -- no `moov` atom written | Never trust `size > 0`; `render.is_playable()` / `ffprobe` it. `export-picks` + `seg_render.py` now auto-delete and re-render these |
 | Long render killed repeatedly, no progress | Writing straight to the Google Drive path stalls (Drive FS events in the Windows event log) | Render to a local dir, copy to `Share\` after |
+| Pitch looks murky in exported clips | Camera exposed for the bright sky, or a far crop under cloud | Step 3b: `exposure-check`, then `bright` on the picks Kaveh approves |
 | Clip too long to render in one run | ~37x realtime means >15s of footage blows a 10-min timeout | `scripts/seg_render.py`, rerun until `DONE` |
 | Exported clip over 50MB | One global CRF can't fit both long and short clips; size varies ~5x with motion | Per-clip CRF (Step 4 table); re-measure, don't extrapolate the +6-CRF rule |
 | `telegram-post` times out mid-upload | `request_timeout_seconds` covers the whole upload | Default is now 900s; raise via `SOCCER_HL__TELEGRAM__REQUEST_TIMEOUT_SECONDS`, post in small batches |

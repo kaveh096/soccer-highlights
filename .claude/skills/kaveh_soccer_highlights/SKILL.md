@@ -36,7 +36,8 @@ Raw multi-hour DJI recording -> audio peak detection finds candidate moments ->
 Gemini watches each candidate and scores it 1-5 for highlight-worthiness (+ writes
 an English description and a Farsi caption) -> Kaveh scans the whole ranked sheet
 himself and picks the real favorites (score is for *sorting*, not an automatic
-cutoff) -> the picks get re-encoded at share quality, with a scoreboard burned into
+cutoff) -> the picks are checked for darkness (brightening is offered, never
+automatic) -> they get re-encoded at share quality, with a scoreboard burned into
 the video (running score + time of day, or just the time on a game with no watch
 marks) and the broadcast ticker scrolling the Farsi caption under it -> posted to
 a Telegram group as bare videos (no message text: the caption is already in the
@@ -360,6 +361,10 @@ picture).
   form. `extend=N` (<=30) adds N seconds of source after the clip's end;
   `stitch=A-B@crop[@speed]` appends a replay of A-B in another crop (muted only if slowed)
   (normal speed unless `@speed`), and cannot be combined with `slomo` yet.
+- **Dark footage is checked on every game, fixed only on request** (Kaveh,
+  2026-11-30). After the picks arrive and before export, run `exposure-check`
+  (processing.md Step 3b); if picks come out dark, say which and offer the
+  `bright` pick token. Never add it unasked: it costs noise and file size.
 - **Recall-first.** Throughout audio tuning and vision work, the standing priority
   is "don't miss real events" over "don't bombard with false positives." A change
   that only cuts precision at the cost of recall is not obviously a net win.

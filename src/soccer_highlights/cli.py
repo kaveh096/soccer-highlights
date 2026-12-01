@@ -25,6 +25,9 @@ Subcommands:
                   top clips, not every detected candidate (see export
                   above for that). Reads start/end seconds straight from
                   the sheet, no re-detection.
+  exposure-check - before export: measure how bright the pitch is in each
+                  pick and print the pick lines with `bright` added to the
+                  dark ones (advisory; changes nothing).
   telegram-post - post a user-specified subset of already-exported clips
                   (by clip_file) to a Telegram group via sendVideo, with
                   no message text (the ticker burns the caption into the
@@ -126,6 +129,7 @@ from pathlib import Path
 from soccer_highlights import (
     camera_position,
     clipping,
+    exposure,
     label_audit,
     marks,
     render,
@@ -374,7 +378,7 @@ def cmd_export_picks(
 
     Each clip carries the broadcast ticker with its row's `gemini_caption`
     (2026-11-29) unless `ticker` is off; a sheet without that column is
-    exported unbranded."""
+    exported unbranded. A pick marked `bright` (2026-11-30) is exposure-lifted."""
     from soccer_highlights import picks as picks_mod
 
     with open(review_sheet_path, encoding="utf-8-sig") as f:
@@ -444,12 +448,54 @@ def cmd_export_picks(
                 f"Exporting {i + 1}/{len(plans)}: {clip_path.name} "
                 f"({interval.end_seconds - interval.start_seconds:.1f}s, {pick.describe()})"
             )
-            branding = {} if captions[i] is None else {"caption": captions[i]}
+            options: dict[str, object] = {} if captions[i] is None else {"caption": captions[i]}
+            if pick.bright:
+                options["brighten"] = True
             render.render_export_clip(
-                slices, clip_path, tmp_dir, export_cfg, live_score, crop, replay, score, **branding
+                slices, clip_path, tmp_dir, export_cfg, live_score, crop, replay, score, **options
             )
 
     print(f"\nExported {len(plans)} clip(s) to {out_dir}")
+
+
+def cmd_exposure_check(cfg: Config, review_sheet_path: str, pick_text: str, use_sheet_crop: bool = True) -> None:
+    """Report which picks are too dark and print the pick lines with `bright`
+    added to those. Advisory only: it changes no file, and whether to brighten
+    is the human's call (the lift adds noise and file size)."""
+    from soccer_highlights import picks as picks_mod
+
+    with open(review_sheet_path, encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    # One text line per pick, comments dropped, so line N is resolved pick N.
+    lines = [
+        item.strip()
+        for raw in pick_text.splitlines()
+        for item in raw.split("#", 1)[0].split(";")
+        if item.strip()
+    ]
+    chunks = discover_chunks(cfg.input.source_dir)
+    try:
+        resolved = picks_mod.load_picks("\n".join(lines), rows, use_sheet_crop=use_sheet_crop, trim_cfg=cfg.trim)
+        for pick in resolved:
+            picks_mod.check_crops(pick, cfg.crop)
+        reports = exposure.check_picks(resolved, chunks, cfg)
+    except (picks_mod.PickError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        details = "\n  ".join(exc.errors if isinstance(exc, picks_mod.PickError) else [str(exc)])
+        raise SystemExit(f"Exposure check failed for {review_sheet_path}:\n  {details}")
+    if not reports:
+        raise SystemExit("No picks given")
+
+    threshold = cfg.export.brighten.dark_below_luma
+    print(f"Pitch brightness (lower half of the export crop; dark below {threshold:g}, 16 = black):")
+    for report in reports:
+        print(f"  {report.pick.clip_file}  {report.luma:5.1f}" + ("  DARK" if report.dark else ""))
+    dark = sum(report.dark for report in reports)
+    if not dark:
+        print("\nNo pick looks dark.")
+        return
+    print(f"\n{dark} of {len(reports)} pick(s) look dark. Pick lines with `bright` added to those:\n")
+    for line, report in zip(lines, reports):
+        print(f"{line} bright" if report.dark and not report.pick.bright else line)
 
 
 def cmd_telegram_post(
@@ -1519,6 +1565,17 @@ def main() -> None:
         action="store_true",
         help="Disable the burned-in wall-clock time-of-day overlay (on by default via export.burn_in_time)",
     )
+    exposure_parser = subparsers.add_parser(
+        "exposure-check",
+        help="Report which picks are too dark and print the pick lines with `bright` added (run before export)",
+    )
+    exposure_parser.add_argument(
+        "--review-sheet", required=True, help="Path to the review_sheet.csv containing the picked rows"
+    )
+    exposure_source = exposure_parser.add_mutually_exclusive_group(required=True)
+    exposure_source.add_argument("--picks-file", help="Same pick file export-picks takes")
+    exposure_source.add_argument("--picks", help="Same inline syntax as export-picks' --picks")
+    exposure_parser.add_argument("--no-crop", action="store_true", help="Measure the full frame unless a pick says crop=...")
     export_picks_parser = subparsers.add_parser(
         "export-picks",
         help="Re-encode a user-specified subset of an existing review_sheet.csv's rows (by clip_file) "
@@ -1533,7 +1590,7 @@ def main() -> None:
     )
     picks_source.add_argument(
         "--picks-file",
-        help="Text file, one pick per line: '<rank> [crop=left|center|right|near|far|wide|full] [trim=N|trim=A-B] [extend=N] [slomo|slomo=A-B|slomo=A-B@S|slomo@S] [stitch=A-B@CROP[@S]]' "
+        help="Text file, one pick per line: '<rank> [crop=left|center|right|near|far|wide|full] [trim=N|trim=A-B] [extend=N] [slomo|slomo=A-B|slomo=A-B@S|slomo@S] [stitch=A-B@CROP[@S]] [bright]' "
         "(e.g. 'r05 crop=left', 'r07 slomo=6.5-9', 'r09 slomo=4-7@0.5 crop=full', 'r04 trim=58', 'r01 slomo trim=0-25', "
         "'r23 extend=6', 'r55 stitch=20-26@far@0.5'); '#' comments and blank lines ignored",
     )
@@ -1816,6 +1873,9 @@ def main() -> None:
         cmd_score(cfg)
     elif args.command == "export":
         cmd_export(cfg, args.out_dir, burn_in_time=not args.no_burn_in_time)
+    elif args.command == "exposure-check":
+        pick_text = Path(args.picks_file).read_text(encoding="utf-8-sig") if args.picks_file else args.picks
+        cmd_exposure_check(cfg, args.review_sheet, pick_text, use_sheet_crop=not args.no_crop)
     elif args.command == "export-picks":
         if args.picks_file:
             pick_text = Path(args.picks_file).read_text(encoding="utf-8-sig")
