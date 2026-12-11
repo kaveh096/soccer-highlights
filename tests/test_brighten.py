@@ -235,12 +235,38 @@ def test_seg_render_adding_bright_discards_the_dim_segments(run_seg, tmp_path):
 # --- the darkness check -------------------------------------------------------
 
 
-def test_pitch_luma_reads_the_lower_half_only():
-    frame = np.zeros((180, 320), np.uint8)
-    frame[:90] = 220  # bright sky must not hide a dark pitch
-    frame[90:] = 40
+def _split_frame(lit_share: float, lit: int, shadow: int) -> np.ndarray:
+    """A 180x320 frame whose bottom rows are `shadow` and the rest `lit`."""
+    frame = np.full((180, 320), lit, np.uint8)
+    frame[int(180 * lit_share) :] = shadow
+    return frame
 
-    assert exposure.pitch_luma(frame) == 40.0
+
+def test_a_sunlit_scene_with_a_big_shadow_is_not_dark():
+    frame = _split_frame(0.6, lit=130, shadow=20)  # 40% of the crop in tree shadow
+
+    assert exposure.crop_level([frame], 60.0) > 100
+    assert exposure.shadow_fraction([frame]) == pytest.approx(0.4)
+
+
+def test_a_uniformly_dim_scene_is_dark():
+    frame = np.full((180, 320), 45, np.uint8)
+
+    assert exposure.crop_level([frame], 60.0) == 45.0
+    assert exposure.crop_level([frame], 60.0) < Config().export.brighten.dark_below_luma
+
+
+def test_bright_sky_over_a_dim_pitch_is_still_dark():
+    frame = _split_frame(0.3, lit=200, shadow=40)  # 30% sky, 70% dim ground
+
+    assert exposure.crop_level([frame], 60.0) < Config().export.brighten.dark_below_luma
+
+
+def test_crop_level_pools_every_frame():
+    dim, lit = np.full((180, 320), 30, np.uint8), np.full((180, 320), 130, np.uint8)
+
+    assert exposure.crop_level([dim, lit, lit], 60.0) == 130.0
+    assert exposure.shadow_fraction([dim, lit]) == 0.5
 
 
 @pytest.fixture
@@ -269,7 +295,7 @@ def test_check_flags_dark_picks_using_the_proxy_and_the_export_crop(levels):
     assert path == Path("DJI_1.LRF")
     assert 100.0 < seconds < 130.0
     assert crop == picks.rect_for_region("far", cfg.crop)
-    assert len(levels) == 6  # three frames per pick
+    assert len(levels) == 10  # five frames per pick
 
 
 def test_check_samples_the_trimmed_window(levels):
@@ -277,7 +303,7 @@ def test_check_samples_the_trimmed_window(levels):
 
     exposure.check_picks(resolved, [_chunk()], Config())
 
-    assert [round(seconds) for _, seconds, _ in levels] == [122, 124, 126]
+    assert [round(seconds) for _, seconds, _ in levels] == [121, 122, 124, 126, 127]
 
 
 def test_exposure_check_command_lists_levels_and_the_picks_to_use(levels, monkeypatch, tmp_path, capsys):

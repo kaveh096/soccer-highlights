@@ -1,10 +1,18 @@
 """Which picks are too dark to post as they are (2026-11-30).
 
 The camera meters for the whole frame, so under a bright sky -- or on a far
-crop under cloud -- the pitch comes out underexposed. The measure is the median
-luma of the LOWER HALF of the export's crop, which is mostly grass; a bright sky
-in the upper half would hide the problem in a whole-frame average. The fix is
-the opt-in `bright` pick token (see render._brighten_filter).
+crop under cloud -- the pitch comes out underexposed. The fix is the opt-in
+`bright` pick token (see render._brighten_filter).
+
+The measure is a mid-high percentile (60th by default) of the luma over the whole
+export crop, pooled over several frames. It replaced the median of the crop's
+lower half (2026-12-11): on a sunny day with a big tree, hard shadow covers a
+third of the field, drags a median down and flagged six fine clips as dark
+(exposure was identical all game). A percentile above the median reads the lit
+part of the picture, where the action is, so a shadow band cannot hide it; but if
+shadow covers over ~40% of the crop the percentile falls into it, which is why
+the shadow fraction is reported next to the level. Calibrated on two labelled
+games only (Nov-29: 11 dim picks, p60 <= 62; fine picks >= 76).
 """
 
 from __future__ import annotations
@@ -22,15 +30,17 @@ from soccer_highlights.picks import ResolvedPick, rect_for_region
 from soccer_highlights.timeline import Interval, map_interval_to_chunks
 
 _WIDTH, _HEIGHT = 320, 180
-_SAMPLE_AT = (0.25, 0.5, 0.75)  # fractions of the exported window
+_SAMPLE_AT = (0.1, 0.3, 0.5, 0.7, 0.9)  # fractions of the exported window
+_SHADOW_BELOW = 40  # luma under which a pixel counts as shadow (the reported fraction)
 _FRAME_TIMEOUT_SECONDS = 120
 
 
 @dataclass(frozen=True)
 class ExposureReport:
     pick: ResolvedPick
-    luma: float  # 8-bit video-range luma: 16 is black, 235 is white
+    luma: float  # percentile of 8-bit video-range luma: 16 is black, 235 is white
     dark: bool
+    shadow: float = 0.0  # fraction of the crop's pixels under _SHADOW_BELOW
 
 
 def frame_luma(path: Path, seconds: float, crop: render.Rect | None) -> np.ndarray:
@@ -49,18 +59,25 @@ def frame_luma(path: Path, seconds: float, crop: render.Rect | None) -> np.ndarr
     return np.frombuffer(raw, np.uint8).reshape(_HEIGHT, _WIDTH)
 
 
-def pitch_luma(frame: np.ndarray) -> float:
-    return float(np.median(frame[frame.shape[0] // 2 :]))
+def crop_level(frames: list[np.ndarray], percentile: float) -> float:
+    """The given percentile of luma over every pixel of every frame."""
+    return float(np.percentile(np.concatenate([frame.ravel() for frame in frames]), percentile))
+
+
+def shadow_fraction(frames: list[np.ndarray]) -> float:
+    """Share of pixels dark enough to be shadow rather than a dim scene."""
+    return float(np.mean(np.concatenate([frame.ravel() for frame in frames]) < _SHADOW_BELOW))
 
 
 def check_picks(resolved: list[ResolvedPick], chunks: list[Chunk], cfg: Config) -> list[ExposureReport]:
-    """One report per pick: the median over three frames of its live window, read
-    from the .LRF proxy where there is one (same exposure, far cheaper)."""
+    """One report per pick: the luma percentile over five frames of its live
+    window, pooled, read from the .LRF proxy where there is one (same exposure,
+    far cheaper)."""
     reports: list[ExposureReport] = []
     for pick in resolved:
         start, end = pick.export_seconds()
         crop = rect_for_region(pick.region, cfg.crop)
-        levels: list[float] = []
+        frames: list[np.ndarray] = []
         for fraction in _SAMPLE_AT:
             at = start + (end - start) * fraction
             slices = map_interval_to_chunks(Interval(start_seconds=at, end_seconds=at + 0.2), chunks)
@@ -68,9 +85,9 @@ def check_picks(resolved: list[ResolvedPick], chunks: list[Chunk], cfg: Config) 
                 continue  # inside a recording gap
             piece = slices[0]
             source = piece.chunk.lrf_path or piece.chunk.mp4_path
-            levels.append(pitch_luma(frame_luma(source, piece.local_start_seconds, crop)))
-        if not levels:
+            frames.append(frame_luma(source, piece.local_start_seconds, crop))
+        if not frames:
             raise ValueError(f"{pick.clip_file}: no source footage to measure")
-        luma = float(np.median(levels))
-        reports.append(ExposureReport(pick, luma, luma < cfg.export.brighten.dark_below_luma))
+        luma = crop_level(frames, cfg.export.brighten.luma_percentile)
+        reports.append(ExposureReport(pick, luma, luma < cfg.export.brighten.dark_below_luma, shadow_fraction(frames)))
     return reports

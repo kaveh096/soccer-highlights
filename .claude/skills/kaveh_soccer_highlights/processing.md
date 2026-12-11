@@ -1022,9 +1022,14 @@ cd C:/dev/soccer-highlights
   --picks-file "G:/.../<date>/Review/picks.txt"
 ```
 
-It prints one brightness figure per pick (median luma of the lower half of the
-export crop, from the `.LRF` proxy), marks the dark ones, and prints the pick
-lines again with `bright` added to those.
+It prints one brightness figure per pick (the 60th-percentile luma of the whole
+export crop, pooled over five frames, from the `.LRF` proxy) with the share of the
+crop that is in shadow (pixels under luma 40), marks the dark ones, and prints
+the pick lines again with `bright` added to those. A mid-high percentile reads
+the lit part of the picture, so a tree's shadow across the field does not make a
+sunny clip look dark (the old lower-half median flagged 6 fine Dec-06 clips for
+that). If a flagged pick shows a high shadow share (over ~40%), look at a frame:
+the percentile can fall into the shade there.
 
 - **No pick is dark:** say so in one line and go on to Step 4.
 - **Some are dark:** tell Kaveh which ones and **ask** whether to brighten them.
@@ -1034,10 +1039,12 @@ lines again with `bright` added to those.
   yes, save the printed lines as `Review\picks.txt`.
 - Show him a before/after frame when the look is new to him or a figure is close
   to the threshold.
-- The threshold (`export.brighten.dark_below_luma: 58`) was calibrated on ONE
-  game (fine picks 61-78, dim 36-55). Look at a frame before trusting a value
-  within a few points of it, and move the threshold in `config/default.yaml` if
-  it proves wrong.
+- The threshold (`export.brighten.dark_below_luma: 70`, percentile
+  `luma_percentile: 60`, 2026-12-11) rests on TWO labelled games: Nov-29's dim
+  picks measure 42-62, fine picks (Nov-29 and Dec-06) 76-100. Look at a frame
+  before trusting a value within a few points of it, and move the threshold in
+  `config/default.yaml` if it proves wrong. Winter brings more cast shadow and
+  dark days: note which picks Kaveh judges dark or fine and re-check the margin.
 - Re-doing an already exported clip: add `bright` to its line and delete that
   output first (both export commands skip a finished file). `seg_render.py`
   discards stale segments by itself.

@@ -493,9 +493,10 @@ def cmd_exposure_check(cfg: Config, review_sheet_path: str, pick_text: str, use_
         raise SystemExit("No picks given")
 
     threshold = cfg.export.brighten.dark_below_luma
-    print(f"Pitch brightness (lower half of the export crop; dark below {threshold:g}, 16 = black):")
+    percentile = cfg.export.brighten.luma_percentile
+    print(f"Brightness (p{percentile:g} luma of the export crop; dark below {threshold:g}, 16 = black; shadow = share of pixels under 40):")
     for report in reports:
-        print(f"  {report.pick.clip_file}  {report.luma:5.1f}" + ("  DARK" if report.dark else ""))
+        print(f"  {report.pick.clip_file}  {report.luma:5.1f}  shadow {report.shadow:4.0%}" + ("  DARK" if report.dark else ""))
     dark = sum(report.dark for report in reports)
     if not dark:
         print("\nNo pick looks dark.")

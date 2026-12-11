@@ -166,10 +166,14 @@ class BrightenConfig:
 
     curve: str = "0/0 0.03/0.036 0.08/0.145 0.16/0.29 0.35/0.50 0.6/0.665 0.85/0.865 1/1"
     vibrance: float = 0.18
-    # `exposure-check` calls a pick dark below this lower-half median luma
-    # (16 = black, 235 = white). Calibrated on ONE game (2026-11-29): fine
-    # picks measured 61-78, dim ones 36-55.
-    dark_below_luma: float = 58.0
+    # `exposure-check` calls a pick dark when this percentile of the luma over
+    # its whole export crop falls below `dark_below_luma` (16 = black, 235 =
+    # white). 2026-12-11, replacing a lower-half median that read a tree's
+    # shadow as underexposure: dim Nov-29 picks measure p60 42-62, fine picks
+    # (Nov-29 and Dec-06) 76-100. Two labelled games only; recalibrate as more
+    # winter footage is judged.
+    luma_percentile: float = 60.0
+    dark_below_luma: float = 70.0
 
 
 @dataclass
