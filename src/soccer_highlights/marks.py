@@ -329,6 +329,23 @@ def _merge_same_category_fixed_windows(
     return merged
 
 
+def _outranks(mark: ResolvedMark, current: ResolvedMark | None) -> bool:
+    """Whether `mark` should own a clip instead of `current`, when several
+    taps snap to the same audio peak.
+
+    A goal tap outranks a `moment` tap; among equals the earliest tap wins.
+    Order of arrival must not matter: before 2026-12-11 the LAST mark won,
+    so a `moment` tapped after two white goals took the clip over and the
+    goals were reviewed (and tiered) as a plain moment (Dec-06, clip r07)."""
+    if current is None:
+        return True
+
+    def rank(r: ResolvedMark) -> tuple[bool, float]:
+        return (r.mark.category == "moment", r.global_seconds if r.global_seconds is not None else float("inf"))
+
+    return rank(mark) < rank(current)
+
+
 def union_with_audio_detailed(
     audio_intervals: list[Interval], resolved: list[ResolvedMark]
 ) -> list[tuple[Interval, str, ResolvedMark | None]]:
@@ -349,7 +366,8 @@ def union_with_audio_detailed(
             for i, candidate in enumerate(audio_intervals):
                 if any(p.time_seconds == peak_time for p in candidate.peaks):
                     sources[i] = "both"
-                    owners[i] = r
+                    if _outranks(r, owners[i]):
+                        owners[i] = r
                     break
         elif r.anchor == "fixed_window" and r.interval is not None:
             extra.append((r.interval, "mark", r))

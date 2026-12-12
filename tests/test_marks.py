@@ -724,6 +724,49 @@ def test_marks_outside_their_clip_ignores_fixed_window_marks():
     assert marks_outside_their_clip(combined) == []
 
 
+def _one_peak_clip(marks: list[Mark]):
+    """Resolve `marks` against a single audio peak at 122s (all snap to it)."""
+    chunks = [_chunk(1, datetime(2026, 8, 23, 8, 0, 0), duration=1000.0, global_start=0.0)]
+    peak = GlobalPeak(time_seconds=122.0, score=1.0)
+    marks_cfg = MarksConfig(snap_lookback_seconds=30.0, snap_lookahead_seconds=30.0)
+    resolved = resolve_marks(marks, chunks, [peak], marks_cfg, TimelineConfig(lookback_seconds=9.0, post_peak_seconds=5.0))
+    audio = [Interval(start_seconds=113.0, end_seconds=127.0, peaks=[peak])]
+    return union_with_audio_detailed(audio, resolved)
+
+
+def test_a_later_moment_tap_does_not_take_a_clip_from_its_goal_taps():
+    """Dec-06: two white-goal taps and a later `moment` tap snapped to one
+    peak and the LAST mark (the moment) owned the clip, so the goals were
+    reviewed as a plain moment. A goal tap outranks a moment tap."""
+    combined = _one_peak_clip(
+        [
+            _goal_mark(1, 8, 2, 0),
+            _goal_mark(2, 8, 2, 8),
+            _goal_mark(3, 8, 2, 20, "moment"),
+        ]
+    )
+
+    assert len(combined) == 1
+    assert combined[0][2].mark.category == "white_goal"
+
+
+def test_the_earliest_goal_tap_owns_a_clip_with_several_goal_taps():
+    combined = _one_peak_clip(
+        [
+            _goal_mark(1, 8, 2, 0, "black_goal"),
+            _goal_mark(2, 8, 2, 8, "white_goal"),
+        ]
+    )
+
+    assert combined[0][2].mark.sequence == 1
+
+
+def test_a_moment_tap_still_owns_a_clip_with_no_goal_tap():
+    combined = _one_peak_clip([_goal_mark(1, 8, 2, 0, "moment"), _goal_mark(2, 8, 2, 8, "moment")])
+
+    assert combined[0][2].mark.sequence == 1
+
+
 def test_extend_for_score_flip_leaves_fixed_window_clips_alone():
     """A no-peak clip already ends goal_lookahead_seconds after its own tap,
     so the tap is inside it by construction."""
